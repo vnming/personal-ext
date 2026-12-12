@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(node tools/check.mjs)",
+      "Bash(node --test tests/)",
+      "Bash(npm test *)",
+      "Bash(grep -vE \"^\\\\s*$\")"
+    ]
+  }
+}

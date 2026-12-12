@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>PMT – Cài đặt</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="../icons/icon-48.png" alt="" width="36" height="36" />
+        <div>
+          <h1>PMT – Personal Media Toolkit</h1>
+          <p class="muted">Cài đặt được lưu tự động. <span id="saved" class="saved" hidden>Đã lưu</span></p>
+        </div>
+      </header>
+
+      <section id="helper">
+        <h2>Helper (yt-dlp + ffmpeg)</h2>
+        <div class="status" id="helperStatus">Đang kiểm tra…</div>
+        <div class="row-btns">
+          <button id="recheck" type="button" class="btn">Kiểm tra lại</button>
+        </div>
+        <details id="helperHow">
+          <summary>Cách cài helper</summary>
+          <ol>
+            <li>Cài <a href="https://nodejs.org/" target="_blank" rel="noopener">Node.js</a> (bản LTS) nếu máy chưa có.</li>
+            <li>Mở thư mục dự án, chạy <code>helper\install.cmd</code> (bấm đúp). Script tự tải yt-dlp và ffmpeg vào <code>helper\bin</code> và đăng ký helper cho Chrome và Edge.</li>
+            <li>Quay lại đây, bấm <b>Kiểm tra lại</b>.</li>
+          </ol>
+          <p class="muted">ID của extension này: <code id="extId"></code> <button id="copyId" type="button" class="link">Copy</button><br />install.cmd tự tính ID này từ manifest, không cần nhập tay.</p>
+        </details>
+      </section>
+
+      <section id="save">
+        <h2>Vị trí lưu mặc định</h2>
+        <div id="saveLocation"></div>
+      </section>
+
+      <section>
+        <h2>Tải xuống</h2>
+        <label class="field">
+          <span>Chất lượng video tối đa</span>
+          <select id="maxHeight">
+            <option value="480">480p</option>
+            <option value="720">720p</option>
+            <option value="1080">1080p (khuyên dùng)</option>
+            <option value="1440">1440p</option>
+            <option value="2160">2160p (4K)</option>
+          </select>
+        </label>
+        <label class="check"><input id="preferHelper" type="checkbox" /> Dùng helper cho luồng HLS/DASH khi có (ra file MP4 hoàn chỉnh)</label>
+        <label class="check"><input id="preferH264" type="checkbox" /> Ưu tiên H.264/AAC khi cùng độ phân giải (dễ mở trên mọi máy)</label>
+        <label class="check"><input id="sendCookies" type="checkbox" /> Gửi cookie của trang cho yt-dlp (để tải nội dung cần đăng nhập)</label>
+      </section>
+
+      <section>
+        <h2>Ghi luồng blob (MSE)</h2>
+        <label class="check"><input id="autoMergeMse" type="checkbox" /> Tự ghép video + audio bằng ffmpeg sau khi lưu</label>
+        <label class="check"><input id="deleteMseSources" type="checkbox" /> Xoá file track riêng sau khi ghép thành công</label>
+      </section>
+
+      <section>
+        <h2>Ảnh</h2>
+        <label class="field">
+          <span>Kích thước tối thiểu (px, cả rộng và cao)</span>
+          <input id="minImageSize" type="number" min="0" step="10" />
+        </label>
+        <label class="check"><input id="preferOriginalImages" type="checkbox" /> Thử tải bản gốc lớn hơn (Twitter/X, Pinterest, WordPress, Google, Shopify…)</label>
+      </section>
+
+      <section>
+        <h2>Chụp màn hình</h2>
+        <label class="field">
+          <span>Cách chụp toàn trang</span>
+          <select id="screenshotMethod">
+            <option value="stitch">Cuộn và ghép (mặc định)</option>
+            <option value="cdp">DevTools Protocol (chính xác hơn, cần quyền "debugger")</option>
+          </select>
+        </label>
+        <p class="muted small">Chế độ DevTools hiện thanh "PMT đang gỡ lỗi trình duyệt này" trong lúc chụp. Đây là hành vi bình thường của Chrome.</p>
+      </section>
+
+      <section>
+        <h2>Phím tắt</h2>
+        <ul class="keys">
+          <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> Mở PMT</li>
+          <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> Chụp toàn trang</li>
+          <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd> Chụp vùng chọn</li>
+          <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> Lấy màu &amp; đo element</li>
+        </ul>
+        <button id="shortcuts" type="button" class="btn">Đổi phím tắt</button>
+      </section>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

@@ -1,0 +1,108 @@
+{
+  "manifest_version": 3,
+  "name": "PMT – Personal Media Toolkit",
+  "short_name": "PMT",
+  "version": "0.1.0",
+  "description": "Bộ công cụ cá nhân: quét và tải video/ảnh (đến 1080p), chụp màn hình, lấy màu, đo element.",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "PMT – Personal Media Toolkit",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
+  },
+  "background": {
+    "service_worker": "background/service-worker.js",
+    "type": "module"
+  },
+  "options_page": "options/options.html",
+  "permissions": [
+    "webRequest",
+    "declarativeNetRequestWithHostAccess",
+    "downloads",
+    "storage",
+    "scripting",
+    "offscreen",
+    "nativeMessaging",
+    "cookies",
+    "contextMenus"
+  ],
+  "optional_permissions": [
+    "debugger"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content/social.js",
+        "content/hook.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true,
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content/bridge.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "receiver/receiver.html",
+        "receiver/receiver.js"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+M"
+      },
+      "description": "Mở PMT"
+    },
+    "screenshot-full": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "Chụp toàn trang"
+    },
+    "screenshot-region": {
+      "suggested_key": {
+        "default": "Alt+Shift+X"
+      },
+      "description": "Chụp vùng chọn"
+    },
+    "inspector": {
+      "suggested_key": {
+        "default": "Alt+Shift+C"
+      },
+      "description": "Lấy màu và đo element"
+    }
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAroMb5QA7P6akW6Q3ZRihX04exFP37CMPilOyKfEPG6wtMnkOCiqi1CZQnVcMNW+gVr3iujPFQyqB5TEXVWFTkXrVnPu1P1YKQu3Qe/b2EBfX2dKcfT5UxxPK7UUl70y/xCjol3mcJm9K9low13zm7Joi0rqjO3Dnk1gPWZqE2f4kuftkdHaCmrJpXHGJXipzY7WWFGj2GSdQoCr8z2RcmnlSAPuFHB5qYzQQ5zhGE9Tq1wv7d7pXp0O8tSEozPn4zWYIfFYCseJ3zXMUvF+7c2gYvSt6xDCQHTlGKyDrdX3qaEwNwB31kG3j1QllZUXHwd+908iA32f9QKYiDPJzFQIDAQAB"
+}

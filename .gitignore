@@ -1,0 +1,9 @@
+node_modules/
+.keys/
+helper/bin/
+helper/host.bat
+helper/com.pmt.helper.json
+*.log
+.DS_Store
+Thumbs.db
+dist/

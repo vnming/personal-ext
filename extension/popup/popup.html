@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>PMT</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="top">
+      <img class="logo" src="../icons/icon-32.png" alt="" width="20" height="20" />
+      <div class="where">
+        <strong>PMT</strong>
+        <span id="host" class="muted"></span>
+      </div>
+      <button id="helperChip" class="chip" type="button" title="Trạng thái helper">
+        <i class="dot"></i><span>Helper</span>
+      </button>
+      <button id="openOptions" class="icon-btn" type="button" title="Cài đặt (vị trí lưu…)" aria-label="Cài đặt"></button>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="media" aria-selected="true">Media <span id="mediaCount" class="count"></span></button>
+      <button role="tab" data-tab="tools" aria-selected="false">Công cụ</button>
+      <button role="tab" data-tab="jobs" aria-selected="false">Tải xuống <span id="jobCount" class="count"></span></button>
+      <button role="tab" data-tab="settings" aria-selected="false">Cài đặt</button>
+    </nav>
+
+    <main>
+      <section id="tab-media" class="panel" role="tabpanel">
+        <div id="notices"></div>
+
+        <div class="subbar">
+          <div class="subtabs" role="tablist" aria-label="Loại media">
+            <button role="tab" type="button" data-sub="video" aria-selected="true" aria-controls="sub-video">Video <span id="videoCount" class="count"></span></button>
+            <button role="tab" type="button" data-sub="images" aria-selected="false" aria-controls="sub-images">Ảnh <span id="imageCount" class="count"></span></button>
+          </div>
+          <button id="rescan" class="link" type="button">Quét lại</button>
+        </div>
+
+        <div id="sub-video" class="subpanel" role="tabpanel">
+          <div id="videoList" class="list"></div>
+
+          <div id="ytCard" class="card yt" hidden>
+            <div class="card-row">
+              <div class="grow">
+                <div class="title">Tải cả trang bằng yt-dlp</div>
+                <div class="sub muted">Hỗ trợ YouTube, Facebook, TikTok, X, Vimeo và hơn 1.800 trang.</div>
+              </div>
+              <button id="ytQuick" class="btn primary" type="button">Tải ≤1080p</button>
+            </div>
+            <div class="card-row">
+              <button id="ytInfo" class="btn" type="button">Xem các chất lượng</button>
+              <select id="ytFormats" hidden></select>
+              <button id="ytGo" class="btn primary" type="button" hidden>Tải</button>
+            </div>
+            <div id="ytMsg" class="sub muted"></div>
+          </div>
+        </div>
+
+        <div id="sub-images" class="subpanel" role="tabpanel" hidden>
+          <div class="img-toolbar">
+            <label class="muted">Tối thiểu <input id="minSize" type="number" min="0" step="10" /> px</label>
+            <select id="imgType" aria-label="Lọc định dạng">
+              <option value="">Mọi định dạng</option>
+              <option value="jpg">JPG</option>
+              <option value="png">PNG</option>
+              <option value="webp">WEBP</option>
+              <option value="gif">GIF</option>
+              <option value="svg">SVG</option>
+              <option value="avif">AVIF</option>
+            </select>
+            <button id="selectAll" class="link" type="button">Chọn tất cả</button>
+            <button id="dlImages" class="btn primary" type="button" disabled>Tải (0)</button>
+          </div>
+          <div id="imageGrid" class="grid"></div>
+          <p id="imageEmpty" class="empty" hidden>Không có ảnh khớp bộ lọc.</p>
+        </div>
+      </section>
+
+      <section id="tab-tools" class="panel" role="tabpanel" hidden>
+        <div class="tool-grid">
+          <button class="tool" type="button" data-shot="visible">
+            <span class="ti" data-icon="screen"></span><b>Chụp vùng nhìn thấy</b><small>PNG</small>
+          </button>
+          <button class="tool" type="button" data-shot="full">
+            <span class="ti" data-icon="page"></span><b>Chụp toàn trang</b><small>Alt+Shift+S</small>
+          </button>
+          <button class="tool" type="button" data-shot="region">
+            <span class="ti" data-icon="crop"></span><b>Chụp vùng chọn</b><small>Alt+Shift+X</small>
+          </button>
+          <button class="tool" type="button" id="toolPicker">
+            <span class="ti" data-icon="pipette"></span><b>Lấy màu &amp; đo element</b><small>Alt+Shift+C</small>
+          </button>
+        </div>
+        <div class="sec-head">
+          <h2>Màu đã lấy</h2>
+          <button id="clearColors" class="link" type="button">Xoá</button>
+        </div>
+        <div id="colors" class="swatches"></div>
+        <p class="muted small">Bấm vào ô màu để copy mã HEX.</p>
+      </section>
+
+      <section id="tab-jobs" class="panel" role="tabpanel" hidden>
+        <div class="sec-head">
+          <h2>Tải xuống</h2>
+          <button id="clearJobs" class="link" type="button">Xoá mục đã xong</button>
+        </div>
+        <div id="jobList" class="list"></div>
+        <p id="jobEmpty" class="empty">Chưa có mục tải nào.</p>
+      </section>
+
+      <section id="tab-settings" class="panel" role="tabpanel" hidden>
+        <div class="sec-head">
+          <h2>Vị trí lưu mặc định</h2>
+          <span id="setSaved" class="saved" hidden>Đã lưu</span>
+        </div>
+        <div id="saveLocation"></div>
+
+        <div class="sec-head">
+          <h2>Tải xuống</h2>
+        </div>
+        <label class="set-row">
+          <span>Chất lượng video tối đa</span>
+          <select id="setMaxHeight">
+            <option value="480">480p</option>
+            <option value="720">720p</option>
+            <option value="1080">1080p</option>
+            <option value="1440">1440p</option>
+            <option value="2160">2160p (4K)</option>
+          </select>
+        </label>
+        <button id="allSettings" class="link more" type="button">Tất cả cài đặt…</button>
+      </section>
+    </main>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

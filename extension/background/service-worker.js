@@ -7,6 +7,7 @@ import { upgradeImageUrl } from '../lib/imgup.js';
 import { platformOf } from '../lib/meta.js';
 import { stripRangeParams, hostOf, uid, throttle, baseNameFromUrl, extFromUrl, hashId } from '../lib/util.js';
 import { getSettings, setSettings } from '../lib/settings.js';
+import { cleanPick } from '../lib/pick.js';
 import { fetchText, sweepRules, addHeaderRule, removeRule } from './net.js';
 import * as native from './native.js';
 import * as jobs from './jobs.js';
@@ -72,7 +73,10 @@ chrome.webRequest.onBeforeRequest.addListener(
   { urls: ['<all_urls>'], types: ['main_frame'] },
 );
 
-chrome.tabs.onRemoved.addListener((tabId) => store.clearTab(tabId));
+chrome.tabs.onRemoved.addListener((tabId) => {
+  store.clearTab(tabId);
+  jobs.failTabGrabs(tabId, 'Tab đã đóng trước khi tải xong.');
+});
 
 const notifyPopup = throttle((tabId) => {
   chrome.runtime.sendMessage({ type: 'media-updated', tabId }).catch(() => {});
@@ -186,28 +190,60 @@ async function inspectPlaylist(tabId, item) {
 }
 
 // =============================================================== MSE receiver tokens
+// Kept in storage.session: the service worker may restart while a long download runs.
 const tokens = new Map(); // token -> expiresAt
+const TOKEN_TTL = 6 * 3600e3;
+let tokensLoaded = null;
 
-function issueToken() {
+async function loadTokens() {
+  if (!tokensLoaded) {
+    tokensLoaded = chrome.storage.session.get('rxTokens').then((r) => {
+      for (const [k, v] of Object.entries(r.rxTokens || {})) if (!tokens.has(k)) tokens.set(k, v);
+    });
+  }
+  await tokensLoaded;
+}
+function saveTokens() {
+  const now = Date.now();
+  for (const [k, v] of tokens) if (v <= now) tokens.delete(k);
+  chrome.storage.session.set({ rxTokens: Object.fromEntries(tokens) }).catch(() => {});
+}
+async function issueToken() {
+  await loadTokens();
   const token = uid(24);
-  tokens.set(token, Date.now() + 30 * 60e3);
+  tokens.set(token, Date.now() + TOKEN_TTL);
+  saveTokens();
   return token;
 }
-function verifyToken(token) {
+async function verifyToken(token) {
+  await loadTokens();
   const exp = tokens.get(token);
-  return !!exp && exp > Date.now();
+  if (!exp || exp <= Date.now()) return false;
+  tokens.set(token, Date.now() + TOKEN_TTL);
+  saveTokens();
+  return true;
+}
+/** True for the receiver frame with a valid token; throws for a receiver with a bad token. */
+async function fromReceiverFrame(m, sender) {
+  if (!sender.url?.startsWith(chrome.runtime.getURL('receiver/'))) return false;
+  if (!(await verifyToken(m.token))) throw new Error('Token không hợp lệ');
+  return true;
 }
 
 // =============================================================== message router
 const HANDLERS = {
   async 'popup:get'({ tabId }) {
-    const [t, helper, settings, jobList] = await Promise.all([store.getTab(tabId), native.ping(), getSettings(), jobs.listJobs()]);
+    await jobs.sweepGrabs();
+    // The helper status is the last known one: a check starts the helper (seconds), the
+    // popup gets "helper-updated" when it changes.
+    const [t, helper, settings, jobList] = await Promise.all([store.getTab(tabId), native.current(), getSettings(), jobs.listJobs()]);
     return {
       items: [...t.items.values()].map(({ inlineText, ...rest }) => ({ ...rest, inline: !!inlineText })),
       mse: [...t.mse.values()],
       drm: t.drm,
       yt: t.yt,
-      helper,
+      pick: t.pick,
+      helper: helper || { ok: false, pending: true, error: '' },
       settings,
       jobs: jobList,
     };
@@ -233,7 +269,8 @@ const HANDLERS = {
 
   // ---- save location ("Vị trí lưu")
   async 'save:info'() {
-    const [s, { downloadsRoot = '' }, helper] = await Promise.all([getSettings(), chrome.storage.local.get('downloadsRoot'), native.ping()]);
+    const [s, { downloadsRoot = '' }, known] = await Promise.all([getSettings(), chrome.storage.local.get('downloadsRoot'), native.current()]);
+    const helper = known || (await native.ping());
     return { saveMode: s.saveMode, saveDir: s.saveDir, subdir: s.subdir, downloadsRoot, helper: { ok: !!helper.ok, version: helper.version || '', error: helper.error || '' } };
   },
   async 'save:pick'() {
@@ -291,9 +328,9 @@ const HANDLERS = {
     return jobs.helperInfo(m);
   },
 
-  async 'mse:cmd'({ tabId, frameId, msId, cmd, rate }) {
+  async 'dl:grab'({ tabId, frameId, msId }) {
     const tab = await chrome.tabs.get(tabId);
-    return chrome.tabs.sendMessage(tabId, { type: 'mse-cmd', cmd, msId, rate, title: tab.title || '' }, { frameId: frameId || 0 });
+    return { jobId: await jobs.startGrab({ tabId, frameId: frameId || 0, msId, title: tab.title || '', pageUrl: tab.url || '' }) };
   },
 
   async 'tool:shot'({ tabId, mode }) {
@@ -304,6 +341,40 @@ const HANDLERS = {
   },
   async 'tool:picker'({ tabId }) {
     await chrome.scripting.executeScript({ target: { tabId }, files: ['content/picker.js'] });
+  },
+
+  // ---- "Chỉ định" tab: pick one media on the page
+  async 'pick:start'({ tabId }) {
+    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['content/media-pick.js'] });
+  },
+  async 'pick:done'(m, sender) {
+    if (!sender.tab || !m.info) return;
+    const tab = sender.tab;
+    const t = await store.getTab(tab.id);
+    t.pick = { ...cleanPick(m.info), frameId: sender.frameId || 0, frameUrl: sender.url || '', at: Date.now(), fresh: true };
+    store.persist(tab.id);
+    chrome.tabs.sendMessage(tab.id, { type: 'pick:stop' }).catch(() => {});
+    try {
+      await chrome.action.openPopup({ windowId: tab.windowId });
+    } catch {
+      // Older browsers open the popup only on a click of the toolbar button.
+      await shot.flash(tab.id, 'PMT: đã chọn. Mở PMT (Alt+Shift+M) để xem cách tải media này.');
+    }
+  },
+  async 'pick:cancel'(m, sender) {
+    if (sender.tab) chrome.tabs.sendMessage(sender.tab.id, { type: 'pick:stop' }).catch(() => {});
+  },
+  async 'pick:seen'({ tabId }) {
+    const t = await store.getTab(tabId);
+    if (t.pick?.fresh) {
+      t.pick.fresh = false;
+      store.persist(tabId);
+    }
+  },
+  async 'pick:clear'({ tabId }) {
+    const t = await store.getTab(tabId);
+    t.pick = null;
+    store.persist(tabId);
   },
 
   // ---- from content scripts
@@ -360,16 +431,34 @@ const HANDLERS = {
   },
   async 'mse:token'(m, sender) {
     if (!sender.tab) throw new Error('forbidden');
-    return { token: issueToken() };
+    return { token: await issueToken() };
   },
   async 'mse:register'(m, sender) {
-    const fromReceiver = sender.url?.startsWith(chrome.runtime.getURL('receiver/'));
-    if (fromReceiver && !verifyToken(m.token)) throw new Error('Token không hợp lệ');
+    const fromReceiver = await fromReceiverFrame(m, sender);
     if (!fromReceiver && !sender.tab) throw new Error('forbidden');
+    const job = m.jobId && (await jobs.listJobs()).find((j) => j.id === m.jobId);
+    // A page may only take over a download that PMT started in that same tab.
+    if (m.jobId && (!job || (!fromReceiver && job.tabId !== sender.tab.id))) throw new Error('forbidden');
     await jobs.registerMseSession(m);
   },
+  async 'page:grab'(m, sender) {
+    if (!sender.tab) return;
+    await jobs.onGrabEvent(m, sender.tab.id);
+  },
+  async 'grab:file'(m, sender) {
+    if (!(await fromReceiverFrame(m, sender))) throw new Error('forbidden');
+    return jobs.grabFile(m);
+  },
+  async 'grab:download'(m, sender) {
+    if (!(await fromReceiverFrame(m, sender))) throw new Error('forbidden');
+    await jobs.grabDownload(m);
+  },
+  async 'grab:failed'(m, sender) {
+    if (!(await fromReceiverFrame(m, sender))) throw new Error('forbidden');
+    await jobs.grabFailed(m);
+  },
   async 'mse:verify'({ token }) {
-    return { ok: verifyToken(token) };
+    return { ok: await verifyToken(token) };
   },
   async 'region:selected'({ rect, dpr }, sender) {
     if (!sender.tab) return;
@@ -420,6 +509,9 @@ chrome.runtime.onConnect.addListener((port) => {
 chrome.downloads.onChanged.addListener((delta) => {
   jobs.onDownloadChanged(delta).catch((e) => console.warn('[PMT] onChanged', e));
 });
+native.onStatus((helper) => {
+  chrome.runtime.sendMessage({ type: 'helper-updated', helper }).catch(() => {});
+});
 native.onHelperEvent((msg) => {
   jobs.onHelperEvent(msg).catch((e) => console.warn('[PMT] helper event', e));
 });
@@ -465,7 +557,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     let url = info.menuItemId === 'pmt-link' ? info.linkUrl : info.srcUrl;
     if (!url) return;
     if (url.startsWith('blob:')) {
-      if (tab) await shot.flash(tab.id, 'PMT: video dạng blob (MSE). Mở PMT (Alt+Shift+M) để ghi luồng hoặc tải bằng yt-dlp.');
+      if (tab) await shot.flash(tab.id, 'PMT: video dạng blob (MSE). Mở PMT (Alt+Shift+M) và bấm Tải để lưu toàn bộ video.');
       return;
     }
     if (info.menuItemId === 'pmt-img') {

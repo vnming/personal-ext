@@ -30,7 +30,7 @@ async function renderHelper(force = false) {
     $('#helperHow').open = !st.ytdlp || !st.ffmpeg;
   } else {
     box.className = 'status bad';
-    box.textContent = `Chưa kết nối helper: ${st?.error || 'không rõ'}. Không có helper vẫn dùng được: tải file trực tiếp, HLS không mã hoá, ảnh, ghi MSE, chụp màn hình.`;
+    box.textContent = `Chưa kết nối helper: ${st?.error || 'không rõ'}. Không có helper vẫn dùng được: tải file trực tiếp, HLS không mã hoá, ảnh, video dạng blob (MSE), chụp màn hình.`;
     $('#helperHow').open = true;
   }
   saveUi?.refresh();

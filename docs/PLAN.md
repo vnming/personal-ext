@@ -33,7 +33,8 @@ Tài liệu này ghi lại yêu cầu, các quyết định kỹ thuật, kiến
 | HLS mã hoá AES-128, luồng live | Không | Được |
 | DASH (`.mpd`), video 1080p tách audio | Không | Được |
 | YouTube (giao thức SABR/UMP), Facebook, TikTok… | Không | Được (trình trích xuất của yt-dlp) |
-| Trang phát `blob:` (MSE) | Ghi luồng khi phát | Ghi + tự ghép video/audio |
+| Trang phát `blob:` (MSE), fMP4 | Tải trọn video khi video đang dừng, ghép MP4 trong trình duyệt | Như cột trái |
+| Trang phát `blob:` (MSE), WebM | Lưu track riêng | Tự ghép video/audio bằng ffmpeg |
 
 Muốn 1080p thật trên các trang lớn thì cần ffmpeg để ghép video và audio; trình duyệt không làm việc đó hiệu quả. Phương án ffmpeg.wasm (~30 MB, chậm, giới hạn ~2 GB) đã bị loại vì vẫn không xử lý được YouTube.
 
@@ -45,16 +46,16 @@ Muốn 1080p thật trên các trang lớn thì cần ffmpeg để ghép video v
 │  Trang web                                                                           │
 │   ├─ content/social.js + hook.js (MAIN world, document_start)                        │
 │   │    bọc fetch/XHR (tìm playlist giấu, đọc JSON video của mạng xã hội),            │
-│   │    MediaSource/SourceBuffer (ghi MSE), setMediaKeys (phát hiện DRM)              │
+│   │    MediaSource/SourceBuffer (tải video blob), setMediaKeys (phát hiện DRM)       │
 │   ├─ content/bridge.js (isolated) ── postMessage ──► chuyển tin cho service worker   │
-│   │    └─ receiver/receiver.html (iframe ẩn của extension, có token) ─► downloads    │
+│   │    └─ receiver/ (iframe ẩn, có token): lib/fmp4.js ghép MP4 ─► downloads         │
 │   └─ scanner.js / picker.js / capture.js / region.js (tiêm khi cần)                  │
 │                                                                                      │
 │  background/service-worker.js                                                        │
 │   ├─ webRequest (chỉ quan sát) ─► detect.js phân loại ─► store.js (theo tab)         │
 │   ├─ hls.js / dash.js: đọc playlist, liệt kê chất lượng, phát hiện DRM/AES/live      │
 │   ├─ social.js + lib/meta.js: gom JSON và request CDN thành một mục mỗi video        │
-│   ├─ jobs.js: hàng đợi tải, theo dõi chrome.downloads, ghép MSE, hồ sơ yt-dlp        │
+│   ├─ jobs.js: hàng đợi tải, theo dõi chrome.downloads, job video blob, yt-dlp        │
 │   ├─ net.js: quy tắc declarativeNetRequest gắn Referer/Origin cho request của ext    │
 │   ├─ screenshot.js: captureVisibleTab / debugger (CDP)                               │
 │   └─ native.js ── Native Messaging (stdio, JSON có độ dài) ──┐                       │
@@ -73,13 +74,26 @@ Muốn 1080p thật trên các trang lớn thì cần ffmpeg để ghép video v
 
 **Phát hiện video.** `webRequest.onHeadersReceived` thấy mọi phản hồi của tab. `detect.js` phân loại theo Content-Type, đuôi file và kích thước: HLS, DASH, video, audio, ảnh lớn. Đoạn nhỏ (`.ts`, `.m4s`, `segment-12.mp4`) bị bỏ qua. Playlist HLS/DASH được tải lại một lần để đọc danh sách chất lượng. Playlist con của một master bị ẩn để danh sách gọn. Master trùng nhau (cùng tập variant) chỉ hiện một lần. Song song, `hook.js` soi nội dung các phản hồi `text/plain` hoặc `octet-stream` để tìm playlist bị giấu sau API.
 
+**Ảnh xem trước video.** `scanner.js` vẽ khung hình hiện tại của mỗi `<video>` lên canvas 192 px (bỏ khung đen; canvas "nhiễm" với video khác nguồn không có CORS thì bỏ qua) và trả kèm `poster`. Hook báo URL `blob:` của từng MediaSource để popup ghép đúng khung cho mục Blob; luồng HLS/DASH dùng khung của video `blob:` lớn nhất. Còn thiếu thì popup (`popup/thumbs.js`) tự lấy: file trực tiếp nạp vào `<video crossorigin>` của trang extension (quyền `<all_urls>` cho phép đọc media khác nguồn; quy tắc DNR của popup gắn Referer của trang), tua tới khoảng 10% độ dài; HLS fMP4 thì tải init + một đoạn của mức thấp nhất (tối đa 12 MB) rồi phát thành MP4 ngắn. HLS MPEG-TS không có ảnh vì trình duyệt không giải mã TS.
+
+**Trạng thái helper.** Khởi động helper để kiểm tra mất khoảng 2–3 giây (Node + phiên bản yt-dlp/ffmpeg). Popup không chờ: `popup:get` trả trạng thái lần trước (lưu trong `chrome.storage.local`, còn sau khi khởi động lại trình duyệt), kiểm tra lại ở nền khi quá 30 giây và gửi `helper-updated` cho popup nếu kết quả khác. Lần đầu tiên chưa có kết quả thì nhãn hiện "Đang kiểm tra…". Lệnh tải qua helper vẫn kiểm tra thật trước khi chạy.
+
+**Chỉ định media.** Popup tiêm `content/media-pick.js` vào mọi frame của tab rồi tự đóng. Script dùng `elementsFromPoint` (đi vào shadow root mở) để lấy mọi phần tử dưới con trỏ, nên video bị lớp phủ của trình phát che vẫn được nhận; thêm `<video>` có khung chứa điểm đó phòng khi trình phát đặt `pointer-events: none`. Video xếp trước ảnh; phím ↑/↓ đổi lớp. Sự kiện chuột bị chặn ở pha capture của `window`, nên trang không nhận cú bấm. Khi chọn, script gửi `pick:done` gồm URL (hoặc URL `blob:`), các `<source>`, poster, khung hình 192 px, kích thước, độ dài, trạng thái phát, và các link tới một video: link bao quanh, link trong "bài đăng" quanh video (cha lớn dần khi chưa chứa video khác và chưa quá 4 lần diện tích), URL trang nếu đây là video lớn nhất. Ảnh `srcset` không gửi kích thước vì trình duyệt báo kích thước đã quy đổi theo mật độ điểm ảnh. Service worker làm sạch dữ liệu (`lib/pick.js`), lưu vào trạng thái tab (mất khi tải lại trang), dừng picker ở mọi frame và gọi `chrome.action.openPopup()` (Chrome 127+; trình duyệt cũ thì hiện thông báo). Popup mở tab **Chỉ định** và ghép: file trực tiếp theo URL; video `blob:` với phiên MSE cùng URL `blob:` và luồng HLS/DASH cùng `frameId` (bỏ luồng có độ dài khác); mục mạng xã hội theo điểm (mã video trong link +100, cùng đường dẫn file +100, độ dài lệch < 0,6 s +40, lệch > 3 s −30, video vừa phát +20; cần ≥ 20 và không hoà); yt-dlp theo link bao quanh, rồi URL trang, rồi link trong bài đăng. Mã ngắn Instagram (`/p/<code>`) được đổi ra mã số để so với dữ liệu trình phát.
+
 **Tải file trực tiếp và ảnh.** Thử `chrome.downloads` trước (ghi thẳng xuống đĩa, tiếp tục được). Nếu server trả 401/403 (chống hotlink), job tự tải lại trong offscreen bằng `fetch`. Ở đó quy tắc DNR gắn Referer/Origin của trang có hiệu lực, rồi lưu từ Blob. Lý do: DNR không sửa header của request do `chrome.downloads` tạo; điều này đã kiểm chứng trong e2e.
 
 **HLS trong trình duyệt.** Service worker đọc playlist, chọn variant tốt nhất ≤ `maxHeight`, kiểm tra DRM/AES/live, rồi gắn quy tắc Referer cho các host chứa đoạn. Offscreen tải song song 6 đoạn (có thử lại), ghép thành Blob (`.ts` hoặc `.mp4` nếu fMP4) và giao cho `chrome.downloads`. Audio tách riêng được tải thành file thứ hai.
 
 **Vị trí lưu.** `chrome.downloads` chỉ ghi được bên trong thư mục Downloads của trình duyệt (đường dẫn tương đối) hoặc qua hộp thoại "Lưu thành". Ba chế độ (`saveMode`): `downloads` ghi vào `<Downloads>/<subdir>/<tên miền>/`; `ask` bật `saveAs` cho file lẻ (không bật cho ảnh hàng loạt, track MSE, file của helper); `folder` tải vào Downloads như thường, khi `chrome.downloads` báo xong thì gọi lệnh `move` của helper để chuyển sang `<saveDir>/<tên miền>/`, giữ tên PMT đặt (bỏ hậu tố " (1)" do trình duyệt thêm vì file cũ trong Downloads). Đầu ra của helper (`outDir`) theo `saveDir`. Đường dẫn gốc của Downloads học từ file tải xong đầu tiên (`downloadsRoot`). Hộp thoại chọn thư mục do helper mở (`pick-folder`: FolderBrowserDialog qua PowerShell; macOS `osascript`, Linux `zenity`) vì extension không có API chọn thư mục. Popup đóng khi hộp thoại lấy focus, nên service worker tự lưu lựa chọn.
 
-**Ghi MSE.** `hook.js` luôn giữ đoạn khởi tạo (init segment) của mỗi SourceBuffer. Khi bấm "Bắt đầu ghi", nó sao chép mọi `appendBuffer`. Khi bấm "Lưu", nó tạo Blob cho từng track và gửi qua `bridge.js` tới frame `receiver` (nguồn chrome-extension, nằm trong shadow root đóng, có token một lần do service worker cấp). Receiver lưu bằng `chrome.downloads` vào `PMT/mse/`. Có helper thì service worker tự gọi ffmpeg ghép video + audio. Nếu trang có CSP chặn frame, bridge tải trực tiếp từ trang (dự phòng). Track có hộp `encv/enca/tenc/pssh` hoặc phần tử gọi `setMediaKeys` bị coi là DRM và không được lưu.
+**Video blob (MSE).** Bấm "Tải" tạo job `grab` (service worker) và gửi lệnh tới `hook.js` qua `bridge.js`. Hook không chờ người xem phát hết video:
+
+1. Xoá bộ đệm của từng SourceBuffer bằng `remove(0, Infinity)` mà trình phát không thấy. Listener của PMT được gắn trước listener của trình phát (ngay trong `addSourceBuffer`), chặn `updatestart/update/updateend/error/abort` bằng `stopImmediatePropagation`. Getter `updating` trả `false` trong lúc đó; `appendBuffer/remove/abort/changeType/endOfStream` của trình phát được hoãn đến khi xong. Sự kiện `sourceopen` do MediaSource đã `ended` mở lại cũng bị ẩn.
+2. Dừng video, tua về 0, rồi lặp: khi bộ đệm ngừng tăng 400 ms mà còn hơn 1,5 giây phía trước, dời vị trí phát tới `cuối bộ đệm − 1 giây`. Trình phát (đã đạt mục tiêu bộ đệm) tải tiếp. Nếu dời mà trình phát vẫn không nạp (video.js trước lần phát đầu), phát tắt tiếng khoảng 300 ms một lần. Nếu đứng yên 1,5 giây thì tua lại hoặc tua tới lỗ hổng đầu tiên (Shaka). Xong khi `video.buffered` đã phủ đủ độ dài.
+3. Mỗi `appendBuffer` không ném lỗi được chép vào các Blob 8 MB (lỗi `QuotaExceededError` thì không chép, tránh đoạn trùng). Đoạn khởi tạo giống nhau dùng chung một "thế hệ"; đổi chất lượng tạo thế hệ mới.
+4. Dữ liệu đi qua `bridge.js` tới frame `receiver` (nguồn chrome-extension, trong shadow root đóng, token do service worker cấp, lưu trong `storage.session`). Receiver gọi `lib/fmp4.js`: đọc moof/mdat bằng lát Blob nhỏ, sắp theo `tfdt`, bỏ đoạn trùng, chọn thế hệ phủ nhiều giây nhất, ghép video + audio thành một MP4 (Blob gồm các lát, không sao chép dữ liệu lớn), rồi hỏi service worker tên file (`grab:file`) và lưu bằng `chrome.downloads`.
+
+Track WebM được lưu riêng vào `PMT/mse/`; có helper thì ffmpeg ghép. Nếu trang chặn frame receiver, bridge lưu track thô từ trang (dự phòng). Track có hộp `encv/enca/tenc/pssh` hoặc phần tử gọi `setMediaKeys` bị coi là DRM và không được lưu. Luồng live và video không rõ độ dài bị từ chối kèm lý do.
 
 **Mạng xã hội (Facebook, Instagram, Threads, TikTok, X).** Hai nguồn, gộp theo khoá chung:
 
@@ -104,15 +118,15 @@ Muốn 1080p thật trên các trang lớn thì cần ffmpeg để ghép video v
 | Hook trang | Proxy quanh hàm gốc, chạy trước script trang | Hàm bị bọc vẫn trông như hàm gốc; trang không gỡ được |
 | Bảo mật helper | Chỉ URL http/https, đối số truyền sau `--`, không dùng shell, merge chỉ nhận file `pmt-mse-*`, `allowed_origins` chỉ có ID của PMT | Trang web không thể lợi dụng helper để đọc file cục bộ hay chạy lệnh |
 | Thư mục lưu riêng | Tải vào Downloads rồi helper chuyển (`move`), thay vì để helper tải mọi file | Giữ được tải tiếp/huỷ của `chrome.downloads`, dự phòng Referer qua Blob; `move` chỉ nhận file tuyệt đối có thật, thư mục con được làm sạch (`..` bị bỏ) |
-| Bảo mật receiver | Token một lần + kiểm tra nguồn + chỉ nhận Blob sau lệnh "Lưu" của chính người dùng | Trang không thể ép PMT tải file tuỳ ý |
+| Bảo mật receiver | Token + kiểm tra nguồn; bridge chỉ chuyển dữ liệu của lượt tải do service worker yêu cầu (mã `gid` của job); `grab:file`/`grab:download` chỉ nhận từ frame receiver | Trang không thể ép PMT tải file tuỳ ý |
 
 ## 5. Các giai đoạn
 
 | # | Giai đoạn | Nội dung | Trạng thái |
 |---|---|---|---|
 | 0 | Nền tảng | Manifest, key, icon, công cụ kiểm tra, unit test | Xong |
-| 1 | Quét media | webRequest sniffer, page hook, quét DOM, phát hiện DRM | Xong, có e2e |
-| 2 | Tải trong trình duyệt | File trực tiếp, ảnh hàng loạt, HLS, dự phòng Referer, ghi MSE | Xong, có e2e |
+| 1 | Quét media | webRequest sniffer, page hook, quét DOM, phát hiện DRM, ảnh xem trước video, chỉ định một media trên trang | Xong, có e2e |
+| 2 | Tải trong trình duyệt | File trực tiếp, ảnh hàng loạt, HLS, dự phòng Referer, tải trọn video blob (MSE) | Xong, có e2e |
 | 3 | Helper | Native Messaging host, yt-dlp, ffmpeg, cookie, script cài/gỡ | Xong; giao thức có unit test, chạy qua Chromium trong e2e vị trí lưu |
 | 4 | Công cụ | Chụp màn hình 3 chế độ, Inspector | Xong; e2e chụp vùng nhìn thấy, toàn trang, mở/tắt Inspector |
 | 5 | Mạng xã hội | Đọc JSON của Facebook/Instagram/Threads/TikTok/X, gom track CDN theo video, ghép DASH trong trình duyệt, lệnh `mux` của helper | Xong; unit test, e2e trên trang giả HTTPS, kiểm tra trên trang thật công khai |
@@ -121,9 +135,12 @@ Muốn 1080p thật trên các trang lớn thì cần ffmpeg để ghép video v
 
 ### Kiểm thử đã có
 
-- `npm test`: 33 unit test (parser HLS/DASH, phân loại, heuristic ảnh gốc, tên file, giao thức helper và chặn URL không hợp lệ, bộ trích xuất JSON mạng xã hội, giải mã `efg`, gộp mục, ghép MP4, lệnh `check-dir`/`move` của helper, học đường dẫn Downloads). Hai test dùng ffmpeg thật (ghép bằng `mp4mux`, lệnh `mux` của helper có kiểm tra Referer) chạy khi tìm thấy ffmpeg (`helper\bin`, PATH hoặc biến `PMT_FFMPEG_DIR`), nếu không thì bỏ qua.
+- `npm test`: 45 unit test (parser HLS/DASH, phân loại, heuristic ảnh gốc, tên file, giao thức helper và chặn URL không hợp lệ, bộ trích xuất JSON mạng xã hội, giải mã `efg`, gộp mục, ghép MP4, dựng MP4 từ đoạn MSE (`fmp4.js`: sắp thứ tự, bỏ trùng, đoạn cụt, chọn thế hệ, từ chối DRM), lệnh `check-dir`/`move` của helper, học đường dẫn Downloads, làm sạch và ghép media đã chỉ định (`pick.js`: URL không hợp lệ, mã ngắn Instagram, chấm điểm mục mạng xã hội, chọn link yt-dlp, lọc luồng theo frame và độ dài)). Ba test dùng ffmpeg thật (ghép bằng `mp4mux`, dựng MP4 từ đoạn DASH bị xáo trộn và lặp, lệnh `mux` của helper có kiểm tra Referer) chạy khi tìm thấy ffmpeg (`helper\bin`, PATH hoặc biến `PMT_FFMPEG_DIR`), nếu không thì bỏ qua.
 - `npm run check`: mọi file manifest tham chiếu, import tương đối, file tiêm, cú pháp.
-- E2E (Chromium headless, trang thử local có chống hotlink): 33 kiểm tra. Gồm: phát hiện HLS/MP4/MSE, ẩn playlist con và master trùng, playlist giấu sau API `text/plain`, badge, popup hiển thị và chọn mặc định 1080p, tab con Video/Ảnh (đếm số, bấm đổi, nhớ lựa chọn, phím mũi tên), tải MP4 qua dự phòng Referer, HLS master → 1080p + audio riêng, ảnh hàng loạt có ảnh chống hotlink, chụp vùng nhìn thấy và toàn trang, ghi + lưu MSE qua receiver, Inspector, báo thiếu helper.
+- E2E (Chromium headless, trang thử local có chống hotlink): 32 kiểm tra. Gồm: phát hiện HLS/MP4/MSE, ẩn playlist con và master trùng, playlist giấu sau API `text/plain`, badge, popup hiển thị và chọn mặc định 1080p, tab con Video/Ảnh/Chỉ định (đếm số, bấm đổi, nhớ lựa chọn, phím mũi tên, quay vòng), tải MP4 qua dự phòng Referer, HLS master → 1080p + audio riêng, ảnh hàng loạt có ảnh chống hotlink, chụp vùng nhìn thấy và toàn trang, video blob không rõ độ dài báo lỗi rõ ràng, Inspector, báo thiếu helper.
+- E2E ảnh xem trước (11 kiểm tra): `<video>` cùng nguồn (khung từ trang), `<video>` khác nguồn không có CORS và chống hotlink (canvas của trang bị "nhiễm", popup tự lấy khung, request mang Referer của trang), link video khác nguồn (popup lấy khung), HLS do hls.js phát và mục Blob (khung của trình phát), HLS fMP4 không ai phát (dựng khung từ một đoạn), HLS MPEG-TS (ô trống), không lỗi trong popup.
+- E2E chỉ định media (23 kiểm tra): nút trong tab tiêm picker vào trang và iframe khác nguồn, Esc huỷ ở mọi frame; chọn `<video>` nằm dưới lớp phủ trong suốt có trình xử lý click (trang không nhận cú bấm, video vẫn dừng); popup tự mở đúng tab với lựa chọn; tab chỉ hiện đúng file đó và tải được; video hls.js dưới ảnh bìa: chọn video trước, chỉ hiện mục Blob + luồng HLS của nó; ↓ đổi sang ảnh bìa; ảnh `srcset` (ảnh đang hiển thị + bản lớn nhất, đúng kích thước file, tải bản lớn); ảnh nền CSS; video trong iframe khác nguồn (frameId, tóm tắt ghi tên miền iframe); Bỏ chọn; tải lại trang xoá lựa chọn; không lỗi.
+- E2E video blob (65 kiểm tra): extension thật trên hls.js 1.7, Shaka 5.3, dash.js 5.3, video.js 8 (video 3 phút, 2 mức chất lượng, DASH tách audio) và hls.js với video 10 phút (vượt hạn mức ~150 MB của SourceBuffer). Mỗi trình phát: popup có nút "Tải" (không còn nút ghi), bấm lần hai trả về cùng job, tiến trình tăng dần và hiện trên thẻ, video đứng yên suốt lúc tải (video.js phát tắt tiếng một lần khoảng 300 ms), vị trí phát được trả lại, file ở `Downloads/PMT/localhost/<tiêu đề>.mp4` có hình + tiếng, bắt đầu từ 0, đủ độ dài, đủ số khung (5400/5400, 18000/18000), DTS không lùi, giải mã không lỗi. Thêm: trang xoá frame receiver (chế độ dự phòng lưu track thô), huỷ giữa chừng (trình phát vẫn phát được), đóng tab khi đang tải (job báo lỗi kèm lý do).
 
 - E2E mạng xã hội (29 kiểm tra): trang giả Facebook/Instagram/TikTok/X qua HTTPS, trỏ tên miền thật về máy bằng `--host-resolver-rules`, trang chặn chuột phải, có lớp phủ, phát qua `blob:`. Gồm: story Facebook từ GraphQL trả nhiều dòng JSON, video Facebook chỉ thấy qua CDN (gom hình + tiếng), bản ghi `representations` qua XHR, story Instagram từ script JSON nhúng, TikTok từ `__UNIVERSAL_DATA_FOR_REHYDRATION__`, X từ XHR `responseType: json`; popup chọn mặc định 1080p, đánh dấu "Đang phát", ảnh bìa bị CORP chặn vẫn hiện; tải 1080p ghép trong trình duyệt (ffprobe: 1 file có hình + tiếng, đúng kích thước), file 720p có sẵn tiếng, track không phân mảnh lưu thành 2 file kèm lý do, TikTok qua dự phòng Referer khi CDN trả 403.
 - E2E vị trí lưu (25 kiểm tra): đăng ký helper tạm cho Chromium của Playwright (`HKCU\Software\Chromium\…`, xoá sau khi chạy). Gồm: học đường dẫn Downloads, từ chối đường dẫn tương đối, chế độ thư mục riêng chuyển đúng video (cả file lưu từ Blob qua dự phòng Referer), ảnh hàng loạt, ảnh chụp màn hình, không để lại file trong Downloads, bỏ hậu tố " (1)", thư mục riêng trùng Downloads thì không nhân đôi; popup: bánh răng mở tab Cài đặt, đổi chế độ bằng radio, làm sạch tên thư mục con; chế độ "hỏi" không mở hộp thoại với ảnh hàng loạt; trang Options dùng chung khối; mất helper thì file nằm lại trong Downloads kèm lý do.
@@ -136,17 +153,19 @@ Muốn 1080p thật trên các trang lớn thì cần ffmpeg để ghép video v
 - YouTube qua yt-dlp phụ thuộc helper và thay đổi theo thời gian.
 - Hộp thoại chọn thư mục (`pick-folder`) và hộp thoại "Lưu thành" cho file lẻ: cần thao tác trên màn hình thật. Script PowerShell đã kiểm tra cú pháp.
 - Chụp vùng chọn (cần kéo chuột), EyeDropper (cần thao tác người dùng), chế độ CDP, Microsoft Edge.
+- Chỉ định media trên trang mạng xã hội thật (ghép với mục Facebook/Instagram/TikTok/X) và thẻ yt-dlp theo link bài đăng: có unit test cho cách chấm điểm và chọn link, chưa chạy e2e.
 
 ## 6. Rủi ro và giới hạn
 
 | Rủi ro | Ảnh hưởng | Cách xử lý |
 |---|---|---|
 | Trang đổi cách phát (YouTube, Facebook) | yt-dlp lỗi | Cập nhật yt-dlp: chạy `helper\bin\yt-dlp.exe -U` |
-| Ghi MSE khi người xem tua hoặc đổi chất lượng | File lỗi mốc thời gian | Khoá chất lượng trong trình phát, dùng "Ghi từ đầu", không tua |
+| Trình phát đổi chất lượng khi đang tải video blob | File thiếu đoạn (PMT ghi chú "Thiếu N đoạn") | Chọn cố định chất lượng trong trình phát trước khi bấm Tải |
+| Trình phát nạp chậm (Shaka nạp trước 10 giây mỗi lần) | Tải video blob chậm hơn | Không cần làm gì; tiến trình vẫn chạy |
 | MSE chạy trong Web Worker | Hook không thấy | Dùng yt-dlp nếu trang được hỗ trợ |
 | File lớn tải qua Blob (dự phòng Referer, HLS) | Tốn RAM/đĩa tạm | Ưu tiên helper cho video dài |
 | Trang dùng thanh cuộn bên trong (SPA) | Chụp toàn trang chỉ được một màn hình | Dùng chế độ CDP hoặc chụp vùng |
-| CSP nghiêm ngặt chặn frame receiver | MSE lưu bằng chế độ dự phòng (có thể bị hỏi "tải nhiều tệp") | Chọn Cho phép |
+| Trang chặn frame receiver | Video blob lưu track thô bằng chế độ dự phòng (có thể bị hỏi "tải nhiều tệp") | Chọn Cho phép |
 | `.ts` khó mở trên một số trình phát | Phải dùng VLC/MPC | Cài helper để ra MP4 |
 | Mạng xã hội đổi tên trường JSON | Thẻ thiếu chất lượng cao hoặc thiếu tên/ảnh bìa | Nguồn thứ hai (request CDN + `efg`) vẫn gom được track đang phát; sửa danh sách trường trong `content/social.js` |
 | Link CDN có chữ ký hết hạn | Lỗi 403 khi tải muộn | Tải lại trang, phát lại rồi tải |

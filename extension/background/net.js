@@ -27,10 +27,12 @@ export async function addHeaderRule({ hosts, referer, origin, extensionOnly = fa
   const requestHeaders = [{ header: 'referer', operation: 'set', value: referer }];
   const o = origin === false ? '' : origin || originOf(referer);
   if (o) requestHeaders.push({ header: 'origin', operation: 'set', value: o });
-  const condition = { tabIds: [chrome.tabs.TAB_ID_NONE], resourceTypes: ALL_TYPES };
+  const condition = { resourceTypes: ALL_TYPES };
   const hs = [...new Set((hosts || []).filter(Boolean))];
   if (hs.length) condition.requestDomains = hs;
+  // Extension pages only: also when the popup is opened in a tab (popup.html?tabId=…).
   if (extensionOnly) condition.initiatorDomains = [chrome.runtime.id];
+  else condition.tabIds = [chrome.tabs.TAB_ID_NONE];
   const id = nextId++;
   await chrome.declarativeNetRequest.updateSessionRules({
     addRules: [{ id, priority, action: { type: 'modifyHeaders', requestHeaders }, condition }],

@@ -1,14 +1,15 @@
 // PMT bridge. Isolated-world content script: relays messages between the page hook
-// (content/hook.js, MAIN world) and the service worker, and hands recorded MSE blobs
-// to the extension's receiver frame so they are saved through chrome.downloads.
+// (content/hook.js, MAIN world) and the service worker, and hands the media data of a
+// saved "blob:" video to the extension's receiver frame, which builds the file and saves
+// it through chrome.downloads.
 (() => {
   'use strict';
   if (globalThis.__pmtBridge) return;
   globalThis.__pmtBridge = true;
 
   const TAG = '__pmt__';
-  const NAME_RE = /^pmt-mse-[a-z0-9]+-(video|audio|track)\d*\.(mp4|m4a|webm|weba)$/;
-  let saveRequestedAt = 0;
+  const requested = new Map(); // gid -> time the service worker asked for this download
+  const delivering = new Set(); // gids whose data is being saved by the receiver frame
 
   const send = (msg) => {
     try {
@@ -68,28 +69,37 @@
     return framePromise;
   }
 
-  async function viaReceiver(sid, title, files) {
+  /** Sends the tracks to the receiver frame; resolves when the file is handed to chrome.downloads. */
+  async function viaReceiver(msg) {
     const { f, token, origin } = await ensureFrame();
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         window.removeEventListener('message', onMsg);
         reject(new Error('receiver no ack'));
-      }, 20000);
+      }, 30 * 60e3);
       function onMsg(e) {
-        if (e.source !== f.contentWindow || e.data?.pmtReceiver !== 'ack' || e.data.sid !== sid) return;
+        if (e.source !== f.contentWindow || e.data?.pmtReceiver !== 'ack' || e.data.gid !== msg.gid) return;
         clearTimeout(timer);
         window.removeEventListener('message', onMsg);
         if (e.data.ok) resolve();
-        else reject(new Error(e.data.error || 'receiver error'));
+        else reject(Object.assign(new Error(e.data.error || 'receiver error'), { handled: !!e.data.handled }));
       }
       window.addEventListener('message', onMsg);
-      f.contentWindow.postMessage({ pmt: 'save', token, sid, title, files }, origin);
+      f.contentWindow.postMessage({ ...msg, pmt: 'grab', token }, origin);
     });
   }
 
-  // Strict-CSP pages may block the extension frame: download from the page instead.
-  async function fallbackDownload(sid, title, files) {
-    await send({ type: 'mse:register', sid, title, files: files.map((f) => ({ name: f.name, kind: f.kind })) });
+  // Strict-CSP pages may block the extension frame: save the raw tracks from the page instead
+  // (no reordering; the service worker joins video + audio with ffmpeg when the helper is there).
+  async function fallbackDownload(gid, title, tracks) {
+    const sid = Math.random().toString(36).slice(2, 10);
+    const files = [];
+    tracks.forEach((t, i) => {
+      const g = t.gens.reduce((a, b) => (b.bytes > a.bytes ? b : a));
+      const ext = t.container === 'webm' ? (t.kind === 'audio' ? 'weba' : 'webm') : t.kind === 'audio' ? 'm4a' : 'mp4';
+      files.push({ name: `pmt-mse-${sid}-${t.kind}${i}.${ext}`, kind: t.kind, blob: new Blob([g.init, g.data], { type: t.mime.split(';')[0] || 'application/octet-stream' }) });
+    });
+    await send({ type: 'mse:register', sid, title, jobId: gid, files: files.map((f) => ({ name: f.name, kind: f.kind })) });
     for (const f of files) {
       const url = URL.createObjectURL(f.blob);
       const a = document.createElement('a');
@@ -99,27 +109,45 @@
       (document.body || document.documentElement).appendChild(a);
       a.click();
       a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 180000);
+      setTimeout(() => URL.revokeObjectURL(url), 30 * 60e3);
     }
     toast('PMT: đã lưu bằng chế độ dự phòng (thư mục Downloads). Nếu Chrome hỏi "tải nhiều tệp", hãy chọn Cho phép.');
   }
 
-  async function deliver(data) {
-    if (!saveRequestedAt || Date.now() - saveRequestedAt > 15000) return; // only answers our own "save"
-    saveRequestedAt = 0;
-    const files = (data.files || [])
-      .filter((f) => f && f.blob instanceof Blob && NAME_RE.test(f.name))
-      .map((f) => ({ name: f.name, kind: f.kind, mime: String(f.mime || ''), blob: f.blob }));
-    if (!files.length) return;
+  async function deliverGrab(data) {
+    const gid = String(data.gid || '');
+    const at = requested.get(gid);
+    if (!at || Date.now() - at > 6 * 3600e3) return; // only answers a download PMT started
+    requested.delete(gid);
+    const tracks = (Array.isArray(data.tracks) ? data.tracks : [])
+      .slice(0, 4)
+      .map((t) => ({
+        kind: ['video', 'audio', 'track'].includes(t?.kind) ? t.kind : 'track',
+        mime: String(t?.mime || ''),
+        container: t?.container === 'webm' ? 'webm' : 'mp4',
+        gens: (Array.isArray(t?.gens) ? t.gens : []).filter((g) => g && g.init instanceof Uint8Array && g.data instanceof Blob).map((g) => ({ init: g.init, data: g.data, bytes: Number(g.bytes) || g.data.size })),
+      }))
+      .filter((t) => t.gens.length);
+    if (!tracks.length) return;
     const title = String(data.title || document.title || '').slice(0, 200);
-    const sid = String(data.sid || '').replace(/[^a-z0-9]/g, '');
+    delivering.add(gid);
     try {
-      await viaReceiver(sid, title, files);
-      toast(`PMT: đang lưu ${files.length} track…`);
-    } catch {
-      await fallbackDownload(sid, title, files);
+      await viaReceiver({ gid, title, note: String(data.note || '').slice(0, 300), tracks });
+    } catch (e) {
+      if (e.handled) return; // the receiver already reported the error to the service worker
+      await fallbackDownload(gid, title, tracks).catch((err) => send({ type: 'page:grab', gid, state: 'error', error: String(err?.message || err) }));
+    } finally {
+      delivering.delete(gid);
     }
   }
+
+  // The page is going away: downloads it was running cannot finish.
+  window.addEventListener('pagehide', () => {
+    for (const gid of new Set([...requested.keys(), ...delivering])) {
+      send({ type: 'page:grab', gid, state: 'error', error: 'Trang đã đóng, tải lại hoặc chuyển sang trang khác trước khi tải xong.' });
+    }
+    requested.clear();
+  });
 
   // ------------------------------------------------------------ page -> worker
   window.addEventListener('message', (e) => {
@@ -144,11 +172,25 @@
         if (records.length) send({ type: 'page:social', platform: String(data.platform || '').slice(0, 4), records });
         break;
       }
-      case 'mse-blobs':
-        deliver(data);
+      case 'grab': {
+        const gid = String(data.gid || '');
+        if (!requested.has(gid) && data.state !== 'error' && data.state !== 'canceled') break;
+        if (data.state === 'error' || data.state === 'canceled') requested.delete(gid);
+        send({
+          type: 'page:grab',
+          gid,
+          state: String(data.state || ''),
+          covered: Number(data.covered) || 0,
+          duration: Number(data.duration) || 0,
+          bytes: Number(data.bytes) || 0,
+          error: String(data.error || '').slice(0, 300),
+          note: String(data.note || '').slice(0, 300),
+        });
+        if (data.state === 'error') toast(`PMT: ${String(data.error || 'lỗi').slice(0, 200)}`, true);
         break;
-      case 'mse-error':
-        toast(`PMT: ${String(data.error || 'lỗi').slice(0, 200)}`, true);
+      }
+      case 'grab-data':
+        deliverGrab(data);
         break;
     }
   });
@@ -156,8 +198,11 @@
   // ------------------------------------------------------------ worker -> page
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type !== 'mse-cmd') return false;
-    if (msg.cmd === 'save') saveRequestedAt = Date.now();
-    window.postMessage({ [TAG]: 'b2p', cmd: msg.cmd, msId: msg.msId, rate: msg.rate, title: msg.title }, '*');
+    if (msg.cmd === 'grab') {
+      requested.set(String(msg.gid), Date.now());
+      toast('PMT: đang tải video. Video tạm dừng trong lúc tải; đừng tua hay phát cho đến khi xong.');
+    }
+    window.postMessage({ [TAG]: 'b2p', cmd: msg.cmd, msId: msg.msId, gid: msg.gid, title: msg.title }, '*');
     sendResponse({ ok: true });
     return false;
   });

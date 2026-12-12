@@ -8,7 +8,7 @@ const dirty = new Set();
 let flushTimer = null;
 
 /**
- * @typedef {{items: Map<string, any>, children: Set<string>, mse: Map<string, any>, drm: string|null, yt: boolean, ready?: Promise<void>}} TabState
+ * @typedef {{items: Map<string, any>, children: Set<string>, mse: Map<string, any>, drm: string|null, yt: boolean, pick: object|null, ready?: Promise<void>}} TabState
  */
 
 const key = (tabId) => `tab:${tabId}`;
@@ -21,7 +21,7 @@ export function itemId(url) {
 export async function getTab(tabId) {
   let t = cache.get(tabId);
   if (!t) {
-    t = { items: new Map(), children: new Set(), mse: new Map(), drm: null, yt: false };
+    t = { items: new Map(), children: new Set(), mse: new Map(), drm: null, yt: false, pick: null };
     cache.set(tabId, t);
     t.ready = chrome.storage.session.get(key(tabId)).then((r) => {
       const d = r[key(tabId)];
@@ -31,6 +31,7 @@ export async function getTab(tabId) {
       for (const s of d.mse || []) if (!t.mse.has(s.key)) t.mse.set(s.key, s);
       t.drm = t.drm || d.drm || null;
       t.yt = t.yt || !!d.yt;
+      t.pick = t.pick || d.pick || null;
     });
   }
   await t.ready;
@@ -60,6 +61,7 @@ async function flush() {
       mse: [...t.mse.values()],
       drm: t.drm,
       yt: t.yt,
+      pick: t.pick || null, // media picked on the page ("Chỉ định" tab)
     };
   }
   dirty.clear();

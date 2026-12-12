@@ -34,6 +34,7 @@
           <div class="subtabs" role="tablist" aria-label="Loại media">
             <button role="tab" type="button" data-sub="video" aria-selected="true" aria-controls="sub-video">Video <span id="videoCount" class="count"></span></button>
             <button role="tab" type="button" data-sub="images" aria-selected="false" aria-controls="sub-images">Ảnh <span id="imageCount" class="count"></span></button>
+            <button role="tab" type="button" data-sub="pick" aria-selected="false" aria-controls="sub-pick" title="Chọn một video hoặc ảnh đang hiển thị trên trang">Chỉ định</button>
           </div>
           <button id="rescan" class="link" type="button">Quét lại</button>
         </div>
@@ -75,6 +76,14 @@
           </div>
           <div id="imageGrid" class="grid"></div>
           <p id="imageEmpty" class="empty" hidden>Không có ảnh khớp bộ lọc.</p>
+        </div>
+
+        <div id="sub-pick" class="subpanel" role="tabpanel" hidden>
+          <div class="pick-bar">
+            <button id="pickStart" class="btn primary" type="button"><span class="ti-in" data-icon="target"></span><span class="lbl">Chọn media trên trang</span></button>
+            <button id="pickClear" class="link" type="button" hidden>Bỏ chọn</button>
+          </div>
+          <div id="pickBody"></div>
         </div>
       </section>
 

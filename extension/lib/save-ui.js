@@ -129,7 +129,7 @@ export function mountSaveLocation(root, opts = {}) {
     h(
       'div',
       { class: 'body', 'data-for': 'ask' },
-      h('div', { class: 'desc', text: 'Không hỏi với: tải nhiều ảnh một lúc, bản ghi luồng blob (MSE) và file do helper tải (yt-dlp/ffmpeg). Các file đó vào thư mục Downloads như lựa chọn đầu tiên.' }),
+      h('div', { class: 'desc', text: 'Không hỏi với: tải nhiều ảnh một lúc, track riêng của video blob (WebM, chế độ dự phòng) và file do helper tải (yt-dlp/ffmpeg). Các file đó vào thư mục Downloads như lựa chọn đầu tiên.' }),
     ),
   );
 

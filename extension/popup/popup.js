@@ -4,6 +4,8 @@ import { upgradeImageUrl } from '../lib/imgup.js';
 import { pickVariant } from '../lib/hls.js';
 import { getSettings, setSettings } from '../lib/settings.js';
 import { mountSaveLocation } from '../lib/save-ui.js';
+import { videoFrame, hlsFrame } from './thumbs.js';
+import { matchSocial, pickLink, streamsFor } from '../lib/pick.js';
 
 const svg = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const ICONS = {
@@ -15,6 +17,7 @@ const ICONS = {
   screen: svg('<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>'),
   page: svg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/>'),
   crop: svg('<path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/>'),
+  target: svg('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/>'),
   pipette: svg('<path d="m2 22 1-1h3l9-9"/><path d="M3 21v-3l9-9"/><path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3z"/>'),
 };
 
@@ -49,6 +52,8 @@ const S = {
   helper: { ok: false },
   scan: { images: [], videos: [], blobVideos: [], error: '', done: false },
   probe: new Map(),
+  thumbs: new Map(), // item URL -> preview image (frame from the page, poster, or one PMT took)
+  thumbTried: new Set(), // URLs PMT already tried to take a frame of
   imgDims: new Map(),
   selected: new Set(),
   choice: new Map(), // item id -> selected quality index/value
@@ -111,11 +116,20 @@ async function scanPage() {
           cur.h = Math.max(cur.h, im.h);
         } else imgs.set(im.url, { ...im });
       }
-      for (const vd of v.videos || []) if (!vids.has(vd.url)) vids.set(vd.url, vd);
+      for (const vd of v.videos || []) {
+        const cur = vids.get(vd.url);
+        if (!cur) vids.set(vd.url, vd);
+        else if (!cur.thumb && vd.thumb) cur.thumb = vd.thumb;
+      }
       S.scan.blobVideos.push(...(v.blobVideos || []));
     }
     S.scan.images = [...imgs.values()];
     S.scan.videos = [...vids.values()];
+    // A frame of what the page shows now beats an older one; a poster only fills a gap.
+    for (const vd of S.scan.videos) {
+      if (vd.thumb) S.thumbs.set(vd.url, vd.thumb);
+      else if (vd.poster && !S.thumbs.has(vd.url)) S.thumbs.set(vd.url, vd.poster);
+    }
   } catch (e) {
     S.scan.error = `Không quét được trang: ${e.message}`;
   }
@@ -126,12 +140,16 @@ async function scanPage() {
 function renderHelper() {
   const chip = $('#helperChip');
   const ok = helperOk();
+  const wait = !ok && !!S.helper.pending; // first check ever, still running
   chip.classList.toggle('ok', ok);
-  chip.classList.toggle('bad', !ok);
-  chip.querySelector('span').textContent = ok ? 'Helper' : 'Chưa có helper';
+  chip.classList.toggle('bad', !ok && !wait);
+  chip.classList.toggle('wait', wait);
+  chip.querySelector('span').textContent = ok ? 'Helper' : wait ? 'Đang kiểm tra…' : 'Chưa có helper';
   chip.title = ok
     ? `Helper ${S.helper.version || ''}\nyt-dlp ${S.helper.ytdlp}\nffmpeg ${S.helper.ffmpeg || 'không có'}`
-    : `${S.helper.error || 'Chưa kết nối helper'}\nBấm để kiểm tra lại / xem hướng dẫn.`;
+    : wait
+      ? 'Đang kết nối helper…'
+      : `${S.helper.error || 'Chưa kết nối helper'}\nBấm để kiểm tra lại / xem hướng dẫn.`;
 }
 
 function renderNotices() {
@@ -143,7 +161,7 @@ function renderNotices() {
   if (S.data.drm) {
     box.append(notice(`Trang này dùng DRM (${S.data.drm}). Nội dung được bảo vệ không tải được; PMT chỉ tải nội dung không mã hoá.`, 'warn'));
   }
-  if (S.data.yt && !helperOk()) {
+  if (S.data.yt && !helperOk() && !S.helper.pending) {
     box.append(notice('Trang YouTube dùng giao thức stream riêng. Cài helper (yt-dlp) để tải đến 1080p – xem Cài đặt.', 'warn'));
   }
   const hasMse = (S.data.mse || []).some((s) => s.tracks?.length);
@@ -182,7 +200,8 @@ function labelFor(it) {
     return 'Luồng HLS';
   }
   if (it.kind === 'dash') return `Luồng DASH${it.dash ? ` · ${it.dash.video.length} chất lượng` : ''}`;
-  return baseNameFromUrl(it.url) || S.tab.title || 'media';
+  const name = baseNameFromUrl(it.url) || S.tab.title || 'media';
+  return it.pickLabel ? `${name} (${it.pickLabel})` : name;
 }
 
 function subFor(it) {
@@ -203,13 +222,19 @@ function subFor(it) {
     if (it.dash.video[0]?.height) parts.push(`tối đa ${it.dash.video[0].height}p`);
     if (it.dash.live) parts.push('LIVE');
   } else {
-    const p = S.probe.get(it.url) || (it.dom?.w ? { w: it.dom.w, h: it.dom.h, d: it.dom.duration } : null);
+    const p = S.probe.get(it.url) || pageDims(it);
     if (p?.h) parts.push(`${p.w}×${p.h}`);
     if (p?.d && Number.isFinite(p.d)) parts.push(formatDuration(p.d));
     if (it.size) parts.push(formatBytes(it.size));
   }
   parts.push(hostOf(it.url));
   return parts.filter(Boolean).join(' · ');
+}
+
+/** Size and length the page's own <video> element reports for this URL. */
+function pageDims(it) {
+  const v = it.dom?.w ? it.dom : S.scan.videos.find((x) => x.url === it.url && x.w);
+  return v ? { w: v.w, h: v.h, d: v.duration } : null;
 }
 
 function isDrm(it) {
@@ -279,7 +304,55 @@ async function onDownload(it, sel, btn) {
   }
 }
 
-function renderVideoItem(it) {
+// ---------------------------------------------------------------- previews
+
+/** Preview of the biggest "blob:" video on the page (the player that plays the streams). */
+function mainBlobThumb() {
+  const b = S.scan.blobVideos.filter((x) => x.thumb || x.poster).sort((x, y) => (y.area || 0) - (x.area || 0))[0];
+  return b ? b.thumb || b.poster : '';
+}
+
+function thumbOf(it) {
+  const own = S.thumbs.get(it.url);
+  if (own) return own;
+  // A playlist is played by the page's player: its frame is the stream's frame.
+  return it.kind === 'hls' || it.kind === 'dash' ? mainBlobThumb() : '';
+}
+
+function mseThumb(s) {
+  const p = S.data.pick;
+  if (p?.blob && s.src && p.src === s.src && (p.thumb || p.poster)) return p.thumb || p.poster;
+  const b = S.scan.blobVideos.find((x) => s.src && x.src === s.src);
+  return (b && (b.thumb || b.poster)) || mainBlobThumb();
+}
+
+/** Thumbnail with the item's kind label on it; data-thumb lets a later frame replace it. */
+function thumbBox(key, url, label, cls) {
+  const box = h('div', { class: 'thumb-wrap wide' }, thumbImg(url), h('span', { class: `badge ${cls}` }, label));
+  box.dataset.thumb = key;
+  return box;
+}
+
+function setThumb(key, url) {
+  S.thumbs.set(key, url);
+  for (const box of document.querySelectorAll('[data-thumb]')) {
+    if (box.dataset.thumb === key) box.firstChild.replaceWith(thumbImg(url));
+  }
+}
+
+/** Takes frames of HLS streams nobody shows a picture of (fMP4 only, a few at a time). */
+async function previewHls(items) {
+  const todo = items.filter((i) => i.kind === 'hls' && !i.hidden && !i.inline && !i.hls?.drm && !thumbOf(i) && !S.thumbTried.has(i.url)).slice(0, 4);
+  if (!todo.length || !S.scan.done) return; // the page's own picture comes first
+  for (const i of todo) S.thumbTried.add(i.url);
+  await S.refererReady;
+  await mapLimit(todo, 2, async (it) => {
+    const r = await hlsFrame(it.url).catch(() => null);
+    if (r?.thumb) setThumb(it.url, r.thumb);
+  });
+}
+
+function renderVideoItem(it, thumb = '') {
   const drm = isDrm(it);
   const sel = drm ? null : qualitySelect(it);
   const sub = h('div', { class: 'sub', title: it.url }, subFor(it));
@@ -302,60 +375,92 @@ function renderVideoItem(it) {
       toast('Đã copy URL.');
     },
   });
+  const audio = it.kind === 'audio';
   return h(
     'div',
-    { class: 'item' },
-    h('span', { class: `kind ${it.kind}` }, kindLabel(it)),
+    { class: audio ? 'item' : 'item has-thumb' },
+    audio ? h('span', { class: `kind ${it.kind}` }, kindLabel(it)) : thumbBox(it.url, thumb || thumbOf(it), kindLabel(it), it.kind),
     h('div', { class: 'meta' }, h('div', { class: 'title', title: labelFor(it) }, labelFor(it)), sub, sel, extra),
     h('div', { class: 'actions' }, btn, copyBtn),
   );
 }
 
+/** Running page download ("blob:" video) of a media source in this tab, if any. */
+function grabJobOf(s) {
+  return (S.data.jobs || []).find((j) => (j.type === 'grab' || j.type === 'mse') && j.status === 'running' && j.tabId === S.tab.id && j.msKey === s.key);
+}
+
+function grabStatus(s, row) {
+  const job = grabJobOf(s);
+  const btn = row.querySelector('.grab-btn');
+  const st = row.querySelector('.grab-st');
+  const bar = row.querySelector('.bar');
+  btn.disabled = !!job || !!s.drm || !!s.video?.live;
+  btn.textContent = job ? 'Đang tải…' : 'Tải';
+  bar.hidden = !job;
+  st.hidden = !job;
+  st.classList.remove('err');
+  if (!job) {
+    // The last attempt failed a moment ago: say why next to the button.
+    const last = (S.data.jobs || []).find((j) => (j.type === 'grab' || j.type === 'mse') && j.tabId === S.tab.id && j.msKey === s.key);
+    if (last?.status === 'error' && Date.now() - (last.updated || 0) < 5 * 60e3) {
+      st.hidden = false;
+      st.classList.add('err');
+      st.textContent = `Lỗi: ${last.error || 'không rõ'}`;
+    }
+    return;
+  }
+  const p = Math.min(1, Math.max(0, job.progress || 0));
+  bar.classList.toggle('indet', !p);
+  bar.firstChild.style.transform = p ? `scaleX(${p.toFixed(3)})` : '';
+  st.textContent = [p ? `${Math.round(p * 100)}%` : '', job.stage].filter(Boolean).join(' · ');
+}
+
+/** Updates the progress of blob-video rows in place (keeps the rest of the list as is). */
+function syncGrabRows() {
+  for (const row of document.querySelectorAll('.item[data-ms]')) {
+    const s = (S.data.mse || []).find((x) => x.key === row.dataset.ms);
+    if (s) grabStatus(s, row);
+  }
+}
+
 function renderMseItem(s) {
-  const bytes = s.tracks.reduce((a, t) => a + (t.bytes || 0), 0);
   const v = s.video;
-  const kinds = s.tracks.map((t) => (t.kind === 'video' ? 'video' : t.kind === 'audio' ? 'audio' : 'track')).join(' + ');
+  const AUDIO_CODEC = /mp4a|opus|vorbis|ac-3|ec-3|flac/i;
+  const kinds = s.tracks.map((t) => (t.kind === 'video' ? (AUDIO_CODEC.test(t.mime) ? 'video + audio' : 'video') : t.kind === 'audio' ? 'audio' : 'track')).join(' + ');
   const info = [v?.w ? `${v.w}×${v.h}` : '', v?.duration ? formatDuration(v.duration) : '', kinds].filter(Boolean).join(' · ');
-  const status = s.recording
-    ? h('div', { class: 'sub' }, h('span', { class: 'rec' }, 'Đang ghi'), ` ${formatBytes(bytes) || '0 B'}${v?.duration ? ` · ${formatDuration(v.time)} / ${formatDuration(v.duration)}` : ''}`)
-    : bytes
-      ? h('div', { class: 'sub' }, `Đã ghi ${formatBytes(bytes)} – chưa lưu`)
-      : h('div', { class: 'sub wrap' }, 'Bấm "Ghi từ đầu" (hoặc "Bắt đầu ghi" rồi phát video). Khi xong bấm "Lưu".');
-  const cmd = async (c, extra = {}) => {
+  const warn = s.drm ? 'Có DRM – PMT không hỗ trợ tải nội dung này.' : v?.live ? 'Luồng trực tiếp – không có điểm kết thúc để tải hết. Dùng helper (yt-dlp) nếu trang được hỗ trợ.' : '';
+  const btn = h('button', { class: 'btn primary grab-btn', type: 'button' }, 'Tải');
+  const row = h(
+    'div',
+    { class: 'item has-thumb' },
+    thumbBox(`ms:${s.key}`, mseThumb(s), 'Blob', 'mse'),
+    h(
+      'div',
+      { class: 'meta' },
+      h('div', { class: 'title', title: S.tab.title || '' }, S.tab.title || 'Video trên trang'),
+      h('div', { class: 'sub' }, info || 'Video dạng blob'),
+      warn ? h('div', { class: 'sub warn wrap' }, warn) : null,
+      h('div', { class: 'bar', hidden: true }, h('i')),
+      h('div', { class: 'sub wrap grab-st', hidden: true }),
+    ),
+    h('div', { class: 'actions' }, btn),
+  );
+  row.dataset.ms = s.key;
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
     try {
-      await send({ type: 'mse:cmd', tabId: S.tab.id, frameId: s.frameId, msId: s.msId, cmd: c, ...extra });
-      setTimeout(async () => {
-        await refreshData();
-        renderVideos();
-      }, 900);
+      await send({ type: 'dl:grab', tabId: S.tab.id, frameId: s.frameId, msId: s.msId });
+      S.data.jobs = await send({ type: 'jobs:list' });
+      renderJobs();
+      toast('Đang tải toàn bộ video – xem tiến trình ở đây hoặc tab Tải xuống.', 'info');
     } catch (e) {
       toast(e.message, 'err');
+      btn.disabled = false;
     }
-  };
-  const ctl = s.drm
-    ? h('div', { class: 'sub warn' }, 'Luồng có DRM – PMT không ghi.')
-    : h(
-        'div',
-        { class: 'mse-ctl' },
-        h('button', { class: 'btn', type: 'button', onclick: () => cmd('restart') }, 'Ghi từ đầu'),
-        s.recording
-          ? h('button', { class: 'btn', type: 'button', onclick: () => cmd('stop') }, 'Dừng')
-          : h('button', { class: 'btn', type: 'button', onclick: () => cmd('start') }, 'Bắt đầu ghi'),
-        h('button', { class: 'btn primary', type: 'button', disabled: !bytes, onclick: () => cmd('save') }, 'Lưu'),
-        h('button', { class: 'btn danger', type: 'button', disabled: !bytes, onclick: () => cmd('discard') }, 'Huỷ'),
-        (() => {
-          const sel = h('select', { title: 'Tốc độ phát (ghi nhanh hơn)', onchange: (e) => cmd('rate', { rate: +e.target.value }) });
-          for (const r of [1, 1.5, 2, 4, 8, 16]) sel.append(h('option', { value: r, selected: (v?.rate || 1) === r }, `${r}x`));
-          return sel;
-        })(),
-      );
-  return h(
-    'div',
-    { class: 'item' },
-    h('span', { class: 'kind mse' }, 'MSE'),
-    h('div', { class: 'meta' }, h('div', { class: 'title' }, 'Luồng blob (MSE)'), h('div', { class: 'sub' }, info), status, s.warn ? h('div', { class: 'sub warn' }, s.warn) : null, ctl),
-    h('div'),
-  );
+  });
+  grabStatus(s, row);
+  return row;
 }
 
 // ================================================================ social media
@@ -508,32 +613,22 @@ function renderSocialItem(it, playing) {
 }
 
 let probing = false;
+/** Size and length of direct files, and a preview frame when the page gave none. */
 async function probeVideos(items) {
-  const todo = items.filter((i) => (i.kind === 'video' || i.kind === 'audio') && !S.probe.has(i.url) && !(i.dom?.w > 0));
-  if (!todo.length || probing) return;
+  const known = (i) => S.probe.has(i.url) || !!pageDims(i);
+  const todo = items.filter((i) => (i.kind === 'video' || i.kind === 'audio') && !S.thumbTried.has(i.url) && (!known(i) || (i.kind === 'video' && !S.thumbs.has(i.url))));
+  if (!todo.length || probing || !S.scan.done) return; // the page's own picture comes first
   probing = true;
-  for (const i of todo) S.probe.set(i.url, null);
+  for (const i of todo) S.thumbTried.add(i.url);
   await S.refererReady;
   await mapLimit(todo.slice(0, 12), 3, async (it) => {
-    const r = await new Promise((res) => {
-      const v = document.createElement('video');
-      v.preload = 'metadata';
-      v.muted = true;
-      const done = (x) => {
-        clearTimeout(t);
-        v.removeAttribute('src');
-        v.load();
-        res(x);
-      };
-      const t = setTimeout(() => done(null), 8000);
-      v.onloadedmetadata = () => done({ w: v.videoWidth, h: v.videoHeight, d: v.duration });
-      v.onerror = () => done(null);
-      v.src = it.url;
-    });
-    if (r) {
-      S.probe.set(it.url, r);
-      renderVideos();
-    }
+    // CORS mode first (needed to draw the frame); some servers refuse it, then metadata only.
+    const r = (await videoFrame(it.url)) || (await videoFrame(it.url, { cors: false, timeout: 8000 }));
+    if (!r) return;
+    const newDims = !S.probe.get(it.url) && !pageDims(it);
+    S.probe.set(it.url, { w: r.w, h: r.h, d: r.d });
+    if (r.thumb && !S.thumbs.has(it.url)) setThumb(it.url, r.thumb);
+    if (newDims) renderVideos();
   });
   probing = false;
 }
@@ -550,7 +645,7 @@ function renderVideos() {
   list.replaceChildren(
     ...(mseFirst ? mse.map(renderMseItem) : []),
     ...soc.slice(0, 60).map((it) => renderSocialItem(it, it.id === playingId)),
-    ...items.map(renderVideoItem),
+    ...items.map((it) => renderVideoItem(it)),
     ...(mseFirst ? [] : mse.map(renderMseItem)),
   );
   if (soc.length > 60) list.append(h('p', { class: 'empty' }, `Hiển thị 60/${soc.length} video mạng xã hội gần nhất.`));
@@ -563,6 +658,207 @@ function renderVideos() {
     );
   }
   probeVideos(items);
+  previewHls(items);
+  if (!$('#sub-pick').hidden) renderPick();
+}
+
+// ================================================================ "Chỉ định": one media picked on the page
+const IMAGE_HOW = {
+  img: 'Ảnh đang hiển thị',
+  srcset: 'Bản lớn nhất trong srcset',
+  lazy: 'Bản gốc khai báo trong trang',
+  link: 'Ảnh gốc từ liên kết',
+  bg: 'Ảnh nền CSS',
+  svg: 'Ảnh trong SVG',
+};
+
+async function startPick() {
+  const b = $('#pickStart');
+  b.disabled = true;
+  try {
+    await send({ type: 'pick:start', tabId: S.tab.id });
+    setTimeout(() => window.close(), 60); // the page needs the mouse now
+  } catch (e) {
+    toast(`Không chọn được trên trang này: ${e.message}`, 'err');
+    b.disabled = false;
+  }
+}
+
+async function clearPick() {
+  await send({ type: 'pick:clear', tabId: S.tab.id }).catch(() => {});
+  S.data.pick = null;
+  renderPick();
+}
+
+function pickSummary(p) {
+  const bits = [];
+  let size = '';
+  let preview = null;
+  const sub = h('div', { class: 'sub wrap' });
+  const paint = () => (sub.textContent = [size, ...bits].filter(Boolean).join(' · '));
+  if (p.kind === 'image') {
+    const u = p.urls[0];
+    if (u?.w && u?.h) size = `${u.w}×${u.h}`;
+    if (p.alt) bits.push(`"${p.alt}"`);
+    if (u) {
+      // The file's own size (the page may show it scaled, or pick it from a srcset).
+      const img = thumbImg(u.url);
+      img.addEventListener('load', () => {
+        if (!img.naturalWidth) return;
+        size = `${img.naturalWidth}×${img.naturalHeight}`;
+        paint();
+      });
+      preview = h('div', { class: 'pick-prev' }, img);
+    }
+  } else {
+    if (p.w && p.h) size = `${p.w}×${p.h}`;
+    if (p.live) bits.push('trực tiếp');
+    else if (p.duration) bits.push(formatDuration(p.duration));
+    bits.push(!p.paused ? 'đang phát' : p.time > 0 ? `tạm dừng ở ${formatDuration(p.time)}` : 'chưa phát');
+  }
+  const frameHost = hostOf(p.frameUrl || '');
+  if (frameHost && frameHost !== hostOf(S.tab.url || '')) bits.push(`trong khung ${frameHost}`);
+  bits.push(`chọn lúc ${new Date(p.at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}`);
+  const name = p.kind === 'image' ? 'Ảnh đã chọn' : p.kind === 'audio' ? 'Audio đã chọn' : 'Video đã chọn';
+  paint();
+  return h('div', { class: 'pick-sum' }, preview, h('div', { class: 'meta' }, h('div', { class: 'title' }, name), sub));
+}
+
+/** Download entry of the media source ("blob:" video) the picked video plays. */
+function pickMse(p) {
+  return (S.data.mse || []).find((s) => s.tracks?.length && s.src && s.src === p.src) || null;
+}
+
+/** The picked <video>/<audio> file and its other <source> files, as video list entries. */
+function pickDirect(p) {
+  const files = [{ url: p.src, label: '', type: '' }, ...p.sources.filter((x) => x.url !== p.src)];
+  return files.map(({ url, label, type }) => {
+    const net = (S.data.items || []).find((i) => i.url === url && MEDIA.has(i.kind));
+    const kind = /\.m3u8(\?|#|$)/i.test(url) || /mpegurl/i.test(type) ? 'hls' : /\.mpd(\?|#|$)/i.test(url) || /dash/i.test(type) ? 'dash' : p.kind;
+    // "dom" marks an entry the worker does not know: it is downloaded by its URL.
+    const it = net ? { ...net, hidden: false } : { id: `pick:${url}`, kind, url, mime: type, referer: p.frameUrl || S.tab.url, size: 0, dom: {} };
+    if (url === p.src && (it.kind === 'video' || it.kind === 'audio')) it.dom = { ...it.dom, w: p.w, h: p.h, duration: p.duration };
+    if (label) it.pickLabel = label;
+    return it;
+  });
+}
+
+function pickYtCard(url, title) {
+  const btn = h('button', { class: 'btn primary', type: 'button' }, `Tải ≤${S.settings.maxHeight || 1080}p`);
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try {
+      await send({ type: 'dl:helper', url, pageUrl: S.tab.url, maxHeight: S.settings.maxHeight, kind: 'page' });
+      toast('Đã gửi cho yt-dlp. Xem tiến độ ở tab Tải xuống.');
+    } catch (e) {
+      toast(e.message, 'err');
+    } finally {
+      setTimeout(() => (btn.disabled = false), 1500);
+    }
+  });
+  return h(
+    'div',
+    { class: 'card yt' },
+    h('div', { class: 'card-row' }, h('div', { class: 'grow' }, h('div', { class: 'title' }, title), h('div', { class: 'sub', title: url }, url.replace(/^https?:\/\/(www\.)?/, ''))), btn),
+  );
+}
+
+function pickVideoRows(p) {
+  if (p.stream) return [notice('Video này phát trực tiếp từ camera hoặc cuộc gọi (WebRTC): không có file để tải.', 'warn')];
+  const blob = p.blob || p.mseWorker;
+  const rows = [];
+  const notes = [];
+  const soc = matchSocial(S.data.items, p);
+  if (soc) rows.push(renderSocialItem(soc, false));
+  if (blob) {
+    const s = pickMse(p);
+    if (s) rows.push(renderMseItem(s));
+    if (!soc) {
+      const streams = streamsFor(S.data.items, p);
+      const players = (S.data.mse || []).filter((x) => x.tracks?.length && x.frameId === p.frameId).length;
+      if (streams.length && players > 1) notes.push(notice('Trang có nhiều trình phát: luồng HLS/DASH bên dưới có thể thuộc video khác.', 'info'));
+      rows.push(...streams.map((it) => renderVideoItem(it, p.thumb || p.poster)));
+    }
+  } else if (p.src) {
+    rows.push(...pickDirect(p).map((it) => renderVideoItem(it)));
+  }
+  const link = pickLink(p);
+  const viaYt = !!link && (blob || !!soc || !!S.data.yt);
+  if (viaYt && helperOk()) rows.push(pickYtCard(link, 'Tải bằng yt-dlp từ liên kết của video'));
+  if (!rows.length) {
+    if (blob) notes.push(notice('Chưa bắt được dữ liệu của video này. Tải lại trang (F5), phát video vài giây rồi chọn lại.', 'info'));
+    else notes.push(notice('Video chưa có nguồn phát. Hãy phát video rồi chọn lại.', 'info'));
+    if (viaYt) notes.push(notice('Cài helper (yt-dlp) để tải video này từ liên kết của nó – xem Cài đặt.', 'warn'));
+  }
+  return [...notes, rows.length ? h('div', { class: 'list' }, ...rows) : null];
+}
+
+function renderPickImage(u, alt) {
+  const im = { url: u.url, w: u.w, h: u.h, alt, ext: (extFromUrl(u.url) || dataExt(u.url)).replace('jpeg', 'jpg'), hiUrl: S.settings.preferOriginalImages ? upgradeImageUrl(u.url) : null };
+  const where = u.url.startsWith('data:') ? 'ảnh nhúng trong trang' : hostOf(u.url);
+  const sub = h('div', { class: 'sub', title: u.url });
+  const paint = () => (sub.textContent = [im.w && im.h ? `${im.w}×${im.h}` : '', im.ext.toUpperCase(), where, im.hiUrl ? 'thử tải bản gốc lớn hơn' : ''].filter(Boolean).join(' · '));
+  paint();
+  const img = thumbImg(u.url);
+  img.addEventListener('load', () => {
+    if (!img.naturalWidth) return;
+    im.w = img.naturalWidth;
+    im.h = img.naturalHeight;
+    paint();
+  });
+  const btn = h('button', { class: 'btn primary', type: 'button' }, 'Tải');
+  btn.addEventListener('click', () => downloadImages([im]));
+  const copyBtn = h('button', {
+    class: 'ibtn',
+    type: 'button',
+    title: 'Copy URL',
+    html: ICONS.copy,
+    onclick: async () => {
+      await navigator.clipboard.writeText(u.url);
+      toast('Đã copy URL.');
+    },
+  });
+  return h(
+    'div',
+    { class: 'item has-thumb' },
+    h('div', { class: 'thumb-wrap wide' }, img),
+    h('div', { class: 'meta' }, h('div', { class: 'title', title: u.url }, IMAGE_HOW[u.how] || 'Ảnh'), sub),
+    h('div', { class: 'actions' }, btn, copyBtn),
+  );
+}
+
+function pickImageRows(p) {
+  const rows = p.urls.map((u) => renderPickImage(u, p.alt));
+  const link = pickLink(p);
+  if (link && helperOk()) rows.push(pickYtCard(link, 'Ảnh này dẫn tới một video: tải video bằng yt-dlp'));
+  const note = p.urls.length ? null : notice('Ảnh này không có địa chỉ tải được (ảnh vẽ bằng script hoặc dạng blob).', 'warn');
+  return [note, rows.length ? h('div', { class: 'list' }, ...rows) : null];
+}
+
+function renderPick() {
+  const body = $('#pickBody');
+  const p = S.data.pick;
+  const can = /^(https?|file):/.test(S.tab?.url || '');
+  $('#pickStart').disabled = !can;
+  $('#pickStart .lbl').textContent = p ? 'Chọn media khác' : 'Chọn media trên trang';
+  $('#pickClear').hidden = !p;
+  if (!p) {
+    body.replaceChildren(
+      h(
+        'div',
+        { class: 'pick-intro' },
+        h('p', null, can ? 'Bấm "Chọn media trên trang", rồi di chuột lên video hoặc ảnh đang hiển thị và bấm vào nó. Tab này sẽ chỉ hiện cách tải của media đó.' : 'Đây là trang hệ thống của trình duyệt: không chọn được media.'),
+        can ? h('p', { class: 'muted small' }, 'Video bị lớp phủ của trình phát che vẫn chọn được. Nhiều media chồng nhau thì dùng phím ↑ ↓ để đổi. Esc để huỷ.') : null,
+      ),
+    );
+    return;
+  }
+  // The picked video's own frame is the freshest preview of its file.
+  if (p.src && !p.blob && p.kind !== 'image') {
+    if (p.thumb) S.thumbs.set(p.src, p.thumb);
+    else if (p.poster && !S.thumbs.has(p.src)) S.thumbs.set(p.src, p.poster);
+  }
+  body.replaceChildren(pickSummary(p), ...(p.kind === 'image' ? pickImageRows(p) : pickVideoRows(p)).filter(Boolean));
 }
 
 // ================================================================ yt-dlp card
@@ -727,6 +1023,8 @@ async function renderImages(force = false) {
   updateImageCounts();
 }
 
+const dataExt = (url) => (/^data:image\/([\w.+-]+)/i.exec(url)?.[1] || '').toLowerCase().replace('svg+xml', 'svg');
+
 function probeImage(url, min) {
   return new Promise((res) => {
     const img = new Image();
@@ -751,7 +1049,7 @@ async function downloadImages(list) {
     const images = await mapLimit(list, 6, async (im) => {
       let url = im.url;
       if (im.hiUrl && (await probeImage(im.hiUrl, (im.w || 0) * (im.h || 0)))) url = im.hiUrl;
-      const ext = (extFromUrl(url) || 'jpg').replace('jpeg', 'jpg');
+      const ext = (extFromUrl(url) || dataExt(url) || 'jpg').replace('jpeg', 'jpg');
       const name = baseNameFromUrl(url) || sanitizeFilename(im.alt || '', 60) || 'image';
       return { url, name, ext };
     });
@@ -811,6 +1109,7 @@ function renderJobs() {
       return row;
     }),
   );
+  syncGrabRows();
 }
 
 async function pollDownloads() {
@@ -905,7 +1204,7 @@ function switchTab(name) {
   if (name === 'settings') mountSettings();
 }
 
-/** Media tab: "Video" or "Ảnh" sub-tab. The choice is remembered for the next opening. */
+/** Media tab: "Video", "Ảnh" or "Chỉ định" sub-tab. The choice is remembered for the next opening. */
 function switchSub(name, remember = true) {
   for (const b of document.querySelectorAll('.subtabs [data-sub]')) {
     const on = b.dataset.sub === name;
@@ -914,6 +1213,8 @@ function switchSub(name, remember = true) {
   }
   $('#sub-video').hidden = name !== 'video';
   $('#sub-images').hidden = name !== 'images';
+  $('#sub-pick').hidden = name !== 'pick';
+  if (name === 'pick' && S.tab) renderPick();
   if (remember) chrome.storage.local.set({ popupMediaSub: name }).catch(() => {});
 }
 
@@ -945,7 +1246,7 @@ async function init() {
   $('#openOptions').addEventListener('click', () => switchTab('settings'));
   bindSubTabs();
   const { popupMediaSub } = await chrome.storage.local.get('popupMediaSub').catch(() => ({}));
-  switchSub(popupMediaSub === 'images' ? 'images' : 'video', false);
+  switchSub(['images', 'pick'].includes(popupMediaSub) ? popupMediaSub : 'video', false);
   await returnTab();
 
   // popup.html?tabId=123 opens the popup for a given tab in a normal tab (debugging).
@@ -966,6 +1267,12 @@ async function init() {
   }
 
   await refreshData();
+  if (S.data.pick?.fresh) {
+    // Just picked on the page: show what it can be downloaded as.
+    switchTab('media');
+    switchSub('pick', false);
+    send({ type: 'pick:seen', tabId: S.tab.id }).catch(() => {});
+  }
   $('#minSize').value = S.settings.minImageSize ?? 120;
   renderHelper();
   renderNotices();
@@ -980,6 +1287,7 @@ async function init() {
     renderHelper();
     renderYt();
     renderNotices();
+    renderVideos();
     if (!helperOk()) chrome.runtime.openOptionsPage();
   });
   $('#rescan').addEventListener('click', async () => {
@@ -991,6 +1299,8 @@ async function init() {
     await renderImages(true);
     $('#rescan').disabled = false;
   });
+  $('#pickStart').addEventListener('click', startPick);
+  $('#pickClear').addEventListener('click', clearPick);
   $('#ytQuick').addEventListener('click', ytQuick);
   $('#ytInfo').addEventListener('click', ytInfo);
   $('#ytGo').addEventListener('click', ytGo);
@@ -1028,6 +1338,13 @@ async function init() {
           renderJobs();
         })
         .catch(() => {});
+    } else if (msg?.type === 'helper-updated' && msg.helper) {
+      // The worker checked the helper in the background: the status shown was the last known one.
+      S.helper = msg.helper;
+      renderHelper();
+      renderYt();
+      renderNotices();
+      renderVideos();
     } else if (msg?.type === 'media-updated' && msg.tabId === S.tab.id) {
       refreshData().then(() => {
         renderNotices();

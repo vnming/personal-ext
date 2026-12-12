@@ -1,5 +1,5 @@
 // Download jobs: browser downloads, image batches, in-browser HLS assembly,
-// helper (yt-dlp / ffmpeg) jobs and merging of recorded MSE tracks.
+// helper (yt-dlp / ffmpeg) jobs, and "blob:" (MSE) videos saved from the page.
 import { uid, throttle, hostOf, folderForHost, sanitizeFilename, sanitizeFolder, downloadsRootFrom, joinPath } from '../lib/util.js';
 import { getSettings } from '../lib/settings.js';
 import { parseM3U8, isFmp4, pickVariant } from '../lib/hls.js';
@@ -575,12 +575,115 @@ export async function onHelperEvent(msg) {
   await upsertJob(patch);
 }
 
-// ---------------------------------------------------------------- MSE recordings
+// ---------------------------------------------------------------- blob (MSE) videos
 
-/** Called by the receiver page when recorded tracks start downloading. */
-export async function registerMseSession({ sid, title, files }) {
+const clock = (sec) => {
+  const t = Math.max(0, Math.round(sec || 0));
+  const h = Math.floor(t / 3600);
+  const mm = String(Math.floor((t % 3600) / 60)).padStart(h ? 2 : 1, '0');
+  return `${h ? `${h}:` : ''}${mm}:${String(t % 60).padStart(2, '0')}`;
+};
+const megabytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${Math.round((n || 0) / 1e6)} MB`);
+
+/**
+ * Saves a whole "blob:" video: the page hook makes the player load every part of the video
+ * while it stays paused, then hands the data to the receiver frame (see content/hook.js).
+ * One job per media source; a second click while it runs returns the same job.
+ */
+export async function startGrab({ tabId, frameId = 0, msId, title, pageUrl }) {
+  await ensureLoaded();
+  const msKey = `${frameId}:${msId}`;
+  for (const j of jobs.values()) if (j.type === 'grab' && j.status === 'running' && j.tabId === tabId && j.msKey === msKey) return j.id;
+  const job = await upsertJob({ id: uid(), type: 'grab', kind: 'video', title: title || 'video', status: 'running', progress: 0, stage: 'Đang chuẩn bị…', phase: 'load', tabId, frameId, msId, msKey, pageUrl });
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: 'mse-cmd', cmd: 'grab', msId, gid: job.id, title: job.title }, { frameId });
+  } catch {
+    await failJob(job.id, 'Trang không phản hồi. Tải lại trang rồi thử lại.');
+  }
+  return job.id;
+}
+
+/** Progress and results the page reports (via content/bridge.js). */
+export async function onGrabEvent(m, tabId) {
+  await ensureLoaded();
+  const job = jobs.get(m.gid);
+  if (!job || job.type !== 'grab' || job.tabId !== tabId || job.status !== 'running') return;
+  if (job.downloadId != null) return; // the file is already with chrome.downloads
+  const ratio = m.duration > 0 ? Math.min(1, m.covered / m.duration) : 0;
+  switch (m.state) {
+    case 'progress':
+      if (job.phase !== 'load') return;
+      await upsertJob({ id: job.id, progress: 0.95 * ratio, stage: `Đã tải ${clock(m.covered)} / ${clock(m.duration)} · ${megabytes(m.bytes)}` });
+      break;
+    case 'saving':
+      await upsertJob({ id: job.id, phase: 'save', progress: 0.95, stage: `Đang ghép thành file MP4 (${megabytes(m.bytes)})…`, note: m.note || job.note || '' });
+      break;
+    case 'canceled':
+      await upsertJob({ id: job.id, status: 'canceled', stage: '' });
+      break;
+    case 'error':
+      await failJob(job.id, m.error);
+      break;
+  }
+}
+
+/** The receiver built the file: name it like other downloads of this page. */
+export async function grabFile({ gid, ext, duration, covered, gaps, note }) {
+  await ensureLoaded();
+  const job = jobs.get(gid);
+  if (!job || job.type !== 'grab' || job.status !== 'running') throw new Error('Tác vụ đã bị huỷ.');
+  const s = await getSettings();
+  const filename = await buildPath(folderForHost(job.pageUrl || ''), job.title, ext === 'm4a' ? 'm4a' : 'mp4');
+  const notes = [];
+  if (note) notes.push(String(note));
+  const holes = (Array.isArray(gaps) ? gaps : []).filter((g) => Array.isArray(g) && g[1] > g[0]);
+  if (holes.length) notes.push(`Thiếu ${holes.length} đoạn (từ ${clock(holes[0][0])}) – trình phát không tải được phần này.`);
+  else if (duration > 0 && covered < duration - Math.max(2, duration * 0.02)) notes.push(`Chỉ có ${clock(covered)} / ${clock(duration)}.`);
+  await upsertJob({ id: gid, phase: 'save', progress: 0.97, stage: s.saveMode === 'ask' ? 'Chọn nơi lưu file…' : 'Đang lưu file…', note: notes.join(' ') });
+  return { filename, saveAs: s.saveMode === 'ask' };
+}
+
+export async function grabDownload({ gid, downloadId, filename }) {
+  await ensureLoaded();
+  const job = jobs.get(gid);
+  if (!job || job.type !== 'grab') return;
+  await setDl(downloadId, { jobId: gid, filename });
+  await upsertJob({ id: gid, downloadId, stage: 'Đang lưu file…' });
+}
+
+export async function grabFailed({ gid, canceled, error }) {
+  await ensureLoaded();
+  const job = jobs.get(gid);
+  if (!job || job.status !== 'running') return;
+  if (canceled) await upsertJob({ id: gid, status: 'canceled', stage: '' });
+  else await failJob(gid, error);
+}
+
+/** The page of a running download closed or stopped answering. */
+export async function failTabGrabs(tabId, why) {
+  await ensureLoaded();
+  for (const j of jobs.values()) {
+    if (j.type === 'grab' && j.status === 'running' && j.tabId === tabId && j.downloadId == null) await failJob(j.id, why);
+  }
+}
+
+/** Running page downloads that stopped reporting (page reloaded, frame gone). */
+export async function sweepGrabs() {
+  await ensureLoaded();
+  const now = Date.now();
+  for (const j of jobs.values()) {
+    if (j.type === 'grab' && j.status === 'running' && j.phase === 'load' && now - (j.updated || 0) > 90e3) {
+      await failJob(j.id, 'Trang ngừng phản hồi (đã tải lại hoặc chuyển trang?).');
+    }
+  }
+}
+
+/** Called when the separate tracks of a blob video start downloading (WebM, or no receiver frame). */
+export async function registerMseSession({ sid, title, files, jobId }) {
+  await ensureLoaded();
   const all = (await chrome.storage.session.get(MSE_KEY))[MSE_KEY] || {};
-  const job = await upsertJob({ id: uid(), type: 'mse', kind: 'mse', title: title || 'Bản ghi MSE', status: 'running', progress: null, stage: `Đang lưu ${files.length} track…` });
+  const prev = jobId && jobs.get(jobId);
+  const job = await upsertJob({ id: prev ? jobId : uid(), type: 'mse', kind: 'video', title: prev?.title || title || 'video', status: 'running', progress: null, stage: `Đang lưu ${files.length} track…` });
   all[sid] = { title, expected: files.length, files: all[sid]?.files || {}, jobId: job.id };
   await chrome.storage.session.set({ [MSE_KEY]: all });
   await checkMseComplete(sid);
@@ -657,7 +760,9 @@ export async function cancelJob(id) {
   await ensureLoaded();
   const job = jobs.get(id);
   if (!job || job.status !== 'running') return;
-  if (job.type === 'helper' || job.type === 'mse') {
+  if (job.type === 'grab') {
+    if (job.phase === 'load') chrome.tabs.sendMessage(job.tabId, { type: 'mse-cmd', cmd: 'grab-cancel', gid: id }, { frameId: job.frameId || 0 }).catch(() => {});
+  } else if (job.type === 'helper' || job.type === 'mse') {
     await native.request('cancel', { jobId: id }).catch(() => {});
   } else if (job.type === 'hls-browser' || job.type === 'mux-browser') {
     await callOffscreen('cancel', { jobId: id }).catch(() => {});

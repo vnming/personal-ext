@@ -1,7 +1,8 @@
 // Joins a video-only and an audio-only fragmented MP4 (the DASH tracks Facebook,
 // Instagram and others serve) into one fragmented MP4 with both tracks. No
 // re-encoding: boxes are copied, track IDs renumbered and fragments interleaved by time.
-// Works on whole files in memory, so it runs in the offscreen document without ffmpeg.
+// muxFmp4 works on whole files in memory (offscreen document, no ffmpeg). The helpers
+// exported here are also used by lib/fmp4.js, which works on Blobs of any size.
 
 export class MuxError extends Error {
   constructor(code, message) {
@@ -10,19 +11,19 @@ export class MuxError extends Error {
   }
 }
 
-const u32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
-const u64 = (b, o) => u32(b, o) * 2 ** 32 + u32(b, o + 4);
-const w32 = (b, o, v) => {
+export const u32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+export const u64 = (b, o) => u32(b, o) * 2 ** 32 + u32(b, o + 4);
+export const w32 = (b, o, v) => {
   b[o] = (v >>> 24) & 255;
   b[o + 1] = (v >>> 16) & 255;
   b[o + 2] = (v >>> 8) & 255;
   b[o + 3] = v & 255;
 };
-const w64 = (b, o, v) => {
+export const w64 = (b, o, v) => {
   w32(b, o, Math.floor(v / 2 ** 32));
   w32(b, o + 4, v % 2 ** 32);
 };
-const fourcc = (b, o) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
+export const fourcc = (b, o) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
 
 /** Lists the boxes between start and end: [{type, start, end, hdr}]. */
 export function boxes(b, start = 0, end = b.length) {
@@ -51,7 +52,7 @@ export function boxes(b, start = 0, end = b.length) {
 export const children = (b, box) => boxes(b, box.start + box.hdr, box.end);
 export const child = (b, box, type) => children(b, box).find((x) => x.type === type);
 
-function box(type, ...payload) {
+export function box(type, ...payload) {
   const size = 8 + payload.reduce((n, p) => n + p.length, 0);
   const out = new Uint8Array(size);
   w32(out, 0, size);
@@ -64,7 +65,7 @@ function box(type, ...payload) {
   return out;
 }
 
-function hasEncryption(b, moov) {
+export function hasEncryption(b, moov) {
   const words = ['encv', 'enca', 'tenc', 'pssh', 'sinf'].map((w) => [...w].map((c) => c.charCodeAt(0)));
   for (let i = moov.start; i < moov.end - 4; i++) {
     for (const w of words) if (b[i] === w[0] && b[i + 1] === w[1] && b[i + 2] === w[2] && b[i + 3] === w[3]) return true;
@@ -89,14 +90,56 @@ export function trackInfo(b, trak) {
   };
 }
 
-function movieTimescale(b, moov) {
+export function movieTimescale(b, moov) {
   const mvhd = child(b, moov, 'mvhd');
   if (!mvhd) throw new MuxError('BAD_MOOV', 'Thiếu mvhd.');
   return { mvhd, timescale: u32(b, mvhd.start + 12 + (b[mvhd.start + 8] === 1 ? 16 : 8)) };
 }
 
-function trexFor(b, mvex, id) {
+export function trexFor(b, mvex, id) {
   return children(b, mvex).find((x) => x.type === 'trex' && u32(b, x.start + 12) === id) || null;
+}
+
+/**
+ * Facts of one moof: byte positions to patch and, per traf, track ID, decode time and duration
+ * (in the track's timescale). defDur(trackId) gives the trex default sample duration.
+ */
+export function moofInfo(b, moof, defDur = () => 0) {
+  const info = { mfhd: -1, tfhds: [], baseOffsets: [], trafs: [] };
+  const mfhd = child(b, moof, 'mfhd');
+  if (mfhd) info.mfhd = mfhd.start + 12;
+  for (const traf of children(b, moof)) {
+    if (traf.type !== 'traf') continue;
+    const tfhd = child(b, traf, 'tfhd');
+    if (!tfhd) continue;
+    const flags = u32(b, tfhd.start + 8) & 0xffffff;
+    const id = u32(b, tfhd.start + 12);
+    info.tfhds.push(tfhd.start + 12);
+    let p = tfhd.start + 16;
+    if (flags & 0x1) {
+      info.baseOffsets.push(p);
+      p += 8;
+    }
+    if (flags & 0x2) p += 4;
+    const def = flags & 0x8 ? u32(b, p) : defDur(id);
+    const tfdt = child(b, traf, 'tfdt');
+    const time = tfdt ? (b[tfdt.start + 8] === 1 ? u64(b, tfdt.start + 12) : u32(b, tfdt.start + 12)) : null;
+    let dur = 0;
+    for (const tr of children(b, traf)) {
+      if (tr.type !== 'trun') continue;
+      const tf = u32(b, tr.start + 8) & 0xffffff;
+      const n = u32(b, tr.start + 12);
+      let q = tr.start + 16 + (tf & 0x1 ? 4 : 0) + (tf & 0x4 ? 4 : 0);
+      if (tf & 0x100) {
+        const stride = 4 * ((tf & 0x100 ? 1 : 0) + (tf & 0x200 ? 1 : 0) + (tf & 0x400 ? 1 : 0) + (tf & 0x800 ? 1 : 0));
+        for (let k = 0; k < n && q + 4 <= tr.end; k++, q += stride) dur += u32(b, q);
+      } else {
+        dur += n * def;
+      }
+    }
+    info.trafs.push({ id, time, dur });
+  }
+  return info;
 }
 
 /** moof+mdat pairs of one single-track file, with times in the track's timescale. */
@@ -110,39 +153,12 @@ function fragments(b, top, defaultDuration) {
     while (j < top.length && top[j].type !== 'mdat' && top[j].type !== 'moof') j++;
     if (j >= top.length || top[j].type !== 'mdat' || top[j].truncated) continue;
     const mdat = top[j];
-    const trafs = children(b, moof).filter((x) => x.type === 'traf');
-    if (!trafs.length) continue;
-    const frag = { start: moof.start, moofEnd: moof.end, end: mdat.end, tfhds: [], baseOffsets: [], mfhd: -1, time: null, dur: 0 };
-    const mfhd = child(b, moof, 'mfhd');
-    if (mfhd) frag.mfhd = mfhd.start + 12;
-    for (const traf of trafs) {
-      const tfhd = child(b, traf, 'tfhd');
-      if (!tfhd) continue;
-      const flags = u32(b, tfhd.start + 8) & 0xffffff;
-      frag.tfhds.push(tfhd.start + 12);
-      let p = tfhd.start + 16;
-      if (flags & 0x1) {
-        frag.baseOffsets.push(p);
-        p += 8;
-      }
-      if (flags & 0x2) p += 4;
-      const defDur = flags & 0x8 ? u32(b, p) : defaultDuration;
-      const tfdt = child(b, traf, 'tfdt');
-      if (tfdt && frag.time == null) frag.time = b[tfdt.start + 8] === 1 ? u64(b, tfdt.start + 12) : u32(b, tfdt.start + 12);
-      let dur = 0;
-      for (const tr of children(b, traf)) {
-        if (tr.type !== 'trun') continue;
-        const tf = u32(b, tr.start + 8) & 0xffffff;
-        const n = u32(b, tr.start + 12);
-        let q = tr.start + 16 + (tf & 0x1 ? 4 : 0) + (tf & 0x4 ? 4 : 0);
-        if (tf & 0x100) {
-          const stride = 4 * ((tf & 0x100 ? 1 : 0) + (tf & 0x200 ? 1 : 0) + (tf & 0x400 ? 1 : 0) + (tf & 0x800 ? 1 : 0));
-          for (let k = 0; k < n && q + 4 <= tr.end; k++, q += stride) dur += u32(b, q);
-        } else {
-          dur += n * defDur;
-        }
-      }
-      frag.dur = Math.max(frag.dur, dur);
+    const mi = moofInfo(b, moof, () => defaultDuration);
+    if (!mi.trafs.length) continue;
+    const frag = { start: moof.start, moofEnd: moof.end, end: mdat.end, tfhds: mi.tfhds, baseOffsets: mi.baseOffsets, mfhd: mi.mfhd, time: null, dur: 0 };
+    for (const t of mi.trafs) {
+      if (t.time != null && frag.time == null) frag.time = t.time;
+      frag.dur = Math.max(frag.dur, t.dur);
     }
     if (frag.time == null) frag.time = running;
     running = frag.time + frag.dur;
@@ -152,7 +168,7 @@ function fragments(b, top, defaultDuration) {
   return out;
 }
 
-function ftyp(origB, origFtyp) {
+export function ftyp(origB, origFtyp) {
   const brands = new Set(['isom', 'iso6', 'mp41']);
   if (origFtyp) for (let o = origFtyp.start + 16; o + 4 <= origFtyp.end; o += 4) brands.add(fourcc(origB, o));
   brands.delete('dash');
@@ -168,7 +184,7 @@ function ftyp(origB, origFtyp) {
 }
 
 /** Copies a trak, setting its track ID and moving its durations to a new movie timescale. */
-function copyTrak(b, trak, newId, fromScale, toScale, durationSec) {
+export function copyTrak(b, trak, newId, fromScale, toScale, durationSec) {
   const t = b.slice(trak.start, trak.end);
   const root = boxes(t)[0];
   const scale = (v) => (fromScale && toScale && fromScale !== toScale ? Math.round((v * toScale) / fromScale) : v);
@@ -194,7 +210,7 @@ function copyTrak(b, trak, newId, fromScale, toScale, durationSec) {
   return t;
 }
 
-function trex(b, found, id) {
+export function trex(b, found, id) {
   if (found) {
     const t = b.slice(found.start, found.end);
     w32(t, 12, id);
@@ -204,6 +220,34 @@ function trex(b, found, id) {
   w32(body, 4, id);
   w32(body, 8, 1); // default_sample_description_index
   return box('trex', body);
+}
+
+/**
+ * ftyp + moov for one video and one audio track taken from two single-track files.
+ * v/a: {b: bytes, top (v only), moov, mvex, track: trackInfo()}; durations in seconds.
+ * @returns {{head: Uint8Array, moov: Uint8Array, audioId: number}}
+ */
+export function muxHeader(v, a, vSec, aSec) {
+  const vt = v.track;
+  const at = a.track;
+  const audioId = vt.id === 0xffffffff ? 1 : vt.id + 1;
+  const { mvhd, timescale: movieScale } = movieTimescale(v.b, v.moov);
+  const { timescale: audioMovieScale } = movieTimescale(a.b, a.moov);
+  const movieDur = Math.round(Math.max(vSec, aSec) * movieScale);
+  // moov: mvhd + video trak + audio trak + mvex(mehd, trex, trex)
+  const mv = v.b.slice(mvhd.start, mvhd.end);
+  if (mv[8] === 1) w64(mv, 12 + 16 + 4, movieDur);
+  else w32(mv, 12 + 8 + 4, Math.min(movieDur, 0xfffffffe));
+  w32(mv, mv.length - 4, Math.max(vt.id, audioId) + 1);
+  const vTrak = copyTrak(v.b, vt.trak, vt.id, movieScale, movieScale, vSec);
+  const aTrak = copyTrak(a.b, at.trak, audioId, audioMovieScale, movieScale, aSec);
+  const mehdBody = new Uint8Array(12);
+  mehdBody[0] = 1; // version 1: 64-bit fragment_duration
+  w64(mehdBody, 4, movieDur);
+  const mvex = box('mvex', box('mehd', mehdBody), trex(v.b, trexFor(v.b, v.mvex, vt.id), vt.id), trex(a.b, trexFor(a.b, a.mvex, at.id), audioId));
+  const moov = box('moov', mv, vTrak, aTrak, mvex);
+  const head = ftyp(v.b, (v.top || boxes(v.b)).find((x) => x.type === 'ftyp'));
+  return { head, moov, audioId };
 }
 
 /**
@@ -237,29 +281,11 @@ export function muxFmp4(videoBuf, audioBuf) {
   const aFrags = fragments(A, aTop, aTrex ? u32(A, aTrex.start + 20) : 0);
   if (!vFrags.length || !aFrags.length) throw new MuxError('NO_FRAGMENTS', 'Không tìm thấy dữ liệu (moof/mdat).');
 
-  const audioId = vt.id === 0xffffffff ? 1 : vt.id + 1;
-  const { mvhd, timescale: movieScale } = movieTimescale(V, vMoov);
-  const { timescale: audioMovieScale } = movieTimescale(A, aMoov);
   const endSec = (frags, scale) => frags.reduce((m, f) => Math.max(m, (f.time + f.dur) / (scale || 1)), 0);
   const vSec = endSec(vFrags, vt.timescale);
   const aSec = endSec(aFrags, at.timescale);
   const duration = Math.max(vSec, aSec);
-  const movieDur = Math.round(duration * movieScale);
-
-  // ---- moov: mvhd + video trak + audio trak + mvex(mehd, trex, trex)
-  const mv = V.slice(mvhd.start, mvhd.end);
-  const mvv = mv[8];
-  if (mvv === 1) w64(mv, 12 + 16 + 4, movieDur);
-  else w32(mv, 12 + 8 + 4, Math.min(movieDur, 0xfffffffe));
-  w32(mv, mv.length - 4, Math.max(vt.id, audioId) + 1);
-  const vTrak = copyTrak(V, vt.trak, vt.id, movieScale, movieScale, vSec);
-  const aTrak = copyTrak(A, at.trak, audioId, audioMovieScale, movieScale, aSec);
-  const mehdBody = new Uint8Array(12);
-  mehdBody[0] = 1; // version 1: 64-bit fragment_duration
-  w64(mehdBody, 4, movieDur);
-  const mvex = box('mvex', box('mehd', mehdBody), trex(V, vTrex, vt.id), trex(A, aTrex, audioId));
-  const moov = box('moov', mv, vTrak, aTrak, mvex);
-  const head = ftyp(V, vTop.find((x) => x.type === 'ftyp'));
+  const { head, moov, audioId } = muxHeader({ b: V, top: vTop, moov: vMoov, mvex: vMvex, track: vt }, { b: A, moov: aMoov, mvex: aMvex, track: at }, vSec, aSec);
 
   // ---- fragments, interleaved by time (video first on ties)
   const list = [

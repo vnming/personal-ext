@@ -13,7 +13,7 @@ export const DEFAULTS = Object.freeze({
   sendCookies: true, // pass this site's cookies to yt-dlp for logged-in content
   preferH264: true, // prefer H.264/AAC when two formats have the same height
   helperOutDir: '', // legacy: helper output folder (now follows the save location)
-  autoMergeMse: true, // merge recorded MSE video+audio with ffmpeg automatically
+  autoMergeMse: true, // merge separately saved blob-video tracks (WebM / fallback) with ffmpeg
   deleteMseSources: true, // delete the separate track files after a successful merge
   screenshotMethod: 'stitch', // 'stitch' (scroll + join) | 'cdp' (DevTools protocol)
 });

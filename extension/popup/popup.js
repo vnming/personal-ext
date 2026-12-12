@@ -5,7 +5,7 @@ import { pickVariant } from '../lib/hls.js';
 import { getSettings, setSettings } from '../lib/settings.js';
 import { mountSaveLocation } from '../lib/save-ui.js';
 import { videoFrame, hlsFrame } from './thumbs.js';
-import { matchSocial, pickLink, streamsFor } from '../lib/pick.js';
+import { matchSocial, pickLink, streamsFor, elLabel } from '../lib/pick.js';
 
 const svg = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const ICONS = {
@@ -56,6 +56,7 @@ const S = {
   thumbTried: new Set(), // URLs PMT already tried to take a frame of
   imgDims: new Map(),
   selected: new Set(),
+  pickSel: { key: '', urls: new Set() }, // images selected in the "Chỉ định" grid
   choice: new Map(), // item id -> selected quality index/value
   refererReady: Promise.resolve(),
   lastImageKey: '',
@@ -320,8 +321,8 @@ function thumbOf(it) {
 }
 
 function mseThumb(s) {
-  const p = S.data.pick;
-  if (p?.blob && s.src && p.src === s.src && (p.thumb || p.poster)) return p.thumb || p.poster;
+  const m = s.src && pickOf(S.data.pick)?.media.find((x) => x.blob && x.src === s.src && (x.thumb || x.poster));
+  if (m) return m.thumb || m.poster;
   const b = S.scan.blobVideos.find((x) => s.src && x.src === s.src);
   return (b && (b.thumb || b.poster)) || mainBlobThumb();
 }
@@ -662,7 +663,7 @@ function renderVideos() {
   if (!$('#sub-pick').hidden) renderPick();
 }
 
-// ================================================================ "Chỉ định": one media picked on the page
+// ================================================================ "Chỉ định": an element picked on the page
 const IMAGE_HOW = {
   img: 'Ảnh đang hiển thị',
   srcset: 'Bản lớn nhất trong srcset',
@@ -671,6 +672,12 @@ const IMAGE_HOW = {
   bg: 'Ảnh nền CSS',
   svg: 'Ảnh trong SVG',
 };
+
+/** The stored pick; picks of older versions held a single media item. */
+function pickOf(raw) {
+  if (!raw) return null;
+  return Array.isArray(raw.media) ? raw : { ...raw, el: null, path: [], depth: 0, media: [raw] };
+}
 
 async function startPick() {
   const b = $('#pickStart');
@@ -690,54 +697,85 @@ async function clearPick() {
   renderPick();
 }
 
-function pickSummary(p) {
-  const bits = [];
-  let size = '';
-  let preview = null;
-  const sub = h('div', { class: 'sub wrap' });
-  const paint = () => (sub.textContent = [size, ...bits].filter(Boolean).join(' · '));
-  if (p.kind === 'image') {
-    const u = p.urls[0];
-    if (u?.w && u?.h) size = `${u.w}×${u.h}`;
-    if (p.alt) bits.push(`"${p.alt}"`);
-    if (u) {
-      // The file's own size (the page may show it scaled, or pick it from a srcset).
-      const img = thumbImg(u.url);
-      img.addEventListener('load', () => {
-        if (!img.naturalWidth) return;
-        size = `${img.naturalWidth}×${img.naturalHeight}`;
-        paint();
-      });
-      preview = h('div', { class: 'pick-prev' }, img);
-    }
-  } else {
-    if (p.w && p.h) size = `${p.w}×${p.h}`;
-    if (p.live) bits.push('trực tiếp');
-    else if (p.duration) bits.push(formatDuration(p.duration));
-    bits.push(!p.paused ? 'đang phát' : p.time > 0 ? `tạm dừng ở ${formatDuration(p.time)}` : 'chưa phát');
+let depthBusy = false;
+/** Moves the selection to the element at `depth` of its path (the page collects its media again). */
+async function setDepth(depth) {
+  const p = pickOf(S.data.pick);
+  if (depthBusy || !p?.path.length || depth < 0 || depth >= p.path.length || depth === p.depth) return;
+  depthBusy = true;
+  try {
+    S.data.pick = await send({ type: 'pick:depth', tabId: S.tab.id, depth });
+    renderPick();
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    depthBusy = false;
   }
+}
+
+const highlight = (depth) => send({ type: 'pick:highlight', tabId: S.tab.id, depth }).catch(() => {});
+const unhighlight = () => send({ type: 'pick:highlight', tabId: S.tab.id, off: true }).catch(() => {});
+
+/** "div#id.cls" with the inspector's colours. */
+function elNode(e) {
+  return h('span', { class: 'eln' }, h('span', { class: 'tag' }, e.tag), e.id ? h('span', { class: 'id' }, `#${e.id}`) : null, e.cls?.length ? h('span', { class: 'cls' }, `.${e.cls.join('.')}`) : null);
+}
+
+function mediaCount(media) {
+  const n = (k) => media.filter((m) => m.kind === k).length;
+  return [n('video') ? `${n('video')} video` : '', n('audio') ? `${n('audio')} audio` : '', n('image') ? `${n('image')} ảnh` : ''].filter(Boolean).join(' · ');
+}
+
+function pickHead(p) {
+  const bits = [];
+  let preview = null;
+  if (p.el?.w) bits.push(`${p.el.w}×${p.el.h} trên trang`);
+  bits.push(mediaCount(p.media) || 'không có video hay ảnh');
   const frameHost = hostOf(p.frameUrl || '');
   if (frameHost && frameHost !== hostOf(S.tab.url || '')) bits.push(`trong khung ${frameHost}`);
   bits.push(`chọn lúc ${new Date(p.at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}`);
-  const name = p.kind === 'image' ? 'Ảnh đã chọn' : p.kind === 'audio' ? 'Audio đã chọn' : 'Video đã chọn';
-  paint();
-  return h('div', { class: 'pick-sum' }, preview, h('div', { class: 'meta' }, h('div', { class: 'title' }, name), sub));
+  const only = p.media.length === 1 && p.media[0].kind === 'image' ? p.media[0].urls[0] : null;
+  if (only) preview = h('div', { class: 'pick-prev' }, thumbImg(only.url));
+  const title = p.el ? elNode(p.el) : p.media[0]?.kind === 'image' ? 'Ảnh đã chọn' : 'Video đã chọn';
+  return h('div', { class: 'pick-sum' }, preview, h('div', { class: 'meta' }, h('div', { class: 'title' }, title), h('div', { class: 'sub wrap' }, bits.join(' · '))));
+}
+
+/** Path of the selected element from <html>, like the inspector's breadcrumb bar. */
+function pickPath(p) {
+  if (!p.path.length) return null;
+  const crumbs = h('nav', { class: 'crumbs', 'aria-label': 'Đường dẫn phần tử' });
+  let cur = null;
+  p.path.forEach((e, i) => {
+    const b = h('button', { type: 'button', class: `crumb${i === p.depth ? ' cur' : i > p.depth ? ' below' : ''}`, title: `${elLabel(e)} · ${e.w}×${e.h}` }, elNode(e));
+    b.addEventListener('click', () => setDepth(i));
+    b.addEventListener('mouseenter', () => highlight(i));
+    b.addEventListener('mouseleave', unhighlight);
+    if (i === p.depth) cur = b;
+    crumbs.append(b);
+  });
+  requestAnimationFrame(() => cur?.scrollIntoView({ block: 'nearest', inline: 'center' }));
+  const up = h('button', { class: 'ibtn', type: 'button', title: 'Phần tử cha (mở rộng vùng chọn)', disabled: p.depth <= 0, onclick: () => setDepth(p.depth - 1) }, '↑');
+  const down = h('button', { class: 'ibtn', type: 'button', title: 'Phần tử con (thu hẹp vùng chọn)', disabled: p.depth >= p.path.length - 1, onclick: () => setDepth(p.depth + 1) }, '↓');
+  up.addEventListener('mouseenter', () => p.depth > 0 && highlight(p.depth - 1));
+  down.addEventListener('mouseenter', () => p.depth < p.path.length - 1 && highlight(p.depth + 1));
+  for (const b of [up, down]) b.addEventListener('mouseleave', unhighlight);
+  return h('div', { class: 'pick-path' }, up, down, crumbs);
 }
 
 /** Download entry of the media source ("blob:" video) the picked video plays. */
-function pickMse(p) {
-  return (S.data.mse || []).find((s) => s.tracks?.length && s.src && s.src === p.src) || null;
+function pickMse(m) {
+  return (S.data.mse || []).find((s) => s.tracks?.length && s.src && s.src === m.src) || null;
 }
 
 /** The picked <video>/<audio> file and its other <source> files, as video list entries. */
-function pickDirect(p) {
-  const files = [{ url: p.src, label: '', type: '' }, ...p.sources.filter((x) => x.url !== p.src)];
+function pickDirect(m) {
+  const files = [{ url: m.src, label: '', type: '' }, ...m.sources.filter((x) => x.url !== m.src)];
   return files.map(({ url, label, type }) => {
     const net = (S.data.items || []).find((i) => i.url === url && MEDIA.has(i.kind));
-    const kind = /\.m3u8(\?|#|$)/i.test(url) || /mpegurl/i.test(type) ? 'hls' : /\.mpd(\?|#|$)/i.test(url) || /dash/i.test(type) ? 'dash' : p.kind;
+    const kind = /\.m3u8(\?|#|$)/i.test(url) || /mpegurl/i.test(type) ? 'hls' : /\.mpd(\?|#|$)/i.test(url) || /dash/i.test(type) ? 'dash' : m.kind;
     // "dom" marks an entry the worker does not know: it is downloaded by its URL.
-    const it = net ? { ...net, hidden: false } : { id: `pick:${url}`, kind, url, mime: type, referer: p.frameUrl || S.tab.url, size: 0, dom: {} };
-    if (url === p.src && (it.kind === 'video' || it.kind === 'audio')) it.dom = { ...it.dom, w: p.w, h: p.h, duration: p.duration };
+    const it = net ? { ...net, hidden: false } : { id: `pick:${url}`, kind, url, mime: type, referer: m.frameUrl || S.tab.url, size: 0, dom: {} };
+    if (url === m.src && (it.kind === 'video' || it.kind === 'audio')) it.dom = { ...it.dom, w: m.w, h: m.h, duration: m.duration };
     if (label) it.pickLabel = label;
     return it;
   });
@@ -763,26 +801,38 @@ function pickYtCard(url, title) {
   );
 }
 
-function pickVideoRows(p) {
-  if (p.stream) return [notice('Video này phát trực tiếp từ camera hoặc cuộc gọi (WebRTC): không có file để tải.', 'warn')];
-  const blob = p.blob || p.mseWorker;
+/** One line about a picked video: size, length, playback, where it is. */
+function videoHead(m, i, n) {
+  const bits = [n > 1 ? `${m.kind === 'audio' ? 'Audio' : 'Video'} ${i + 1}` : m.kind === 'audio' ? 'Audio' : 'Video'];
+  if (m.w && m.h) bits.push(`${m.w}×${m.h}`);
+  if (m.live) bits.push('trực tiếp');
+  else if (m.duration) bits.push(formatDuration(m.duration));
+  bits.push(!m.paused ? 'đang phát' : m.time > 0 ? `tạm dừng ở ${formatDuration(m.time)}` : 'chưa phát');
+  if (m.under) bits.push('nằm dưới phần tử đã chọn');
+  return h('div', { class: 'pick-mhead' }, bits.join(' · '));
+}
+
+/** Download entries of one picked video (m carries the frame of the pick). */
+function pickVideoRows(m) {
+  if (m.stream) return [notice('Video này phát trực tiếp từ camera hoặc cuộc gọi (WebRTC): không có file để tải.', 'warn')];
+  const blob = m.blob || m.mseWorker;
   const rows = [];
   const notes = [];
-  const soc = matchSocial(S.data.items, p);
+  const soc = matchSocial(S.data.items, m);
   if (soc) rows.push(renderSocialItem(soc, false));
   if (blob) {
-    const s = pickMse(p);
+    const s = pickMse(m);
     if (s) rows.push(renderMseItem(s));
     if (!soc) {
-      const streams = streamsFor(S.data.items, p);
-      const players = (S.data.mse || []).filter((x) => x.tracks?.length && x.frameId === p.frameId).length;
+      const streams = streamsFor(S.data.items, m);
+      const players = (S.data.mse || []).filter((x) => x.tracks?.length && x.frameId === m.frameId).length;
       if (streams.length && players > 1) notes.push(notice('Trang có nhiều trình phát: luồng HLS/DASH bên dưới có thể thuộc video khác.', 'info'));
-      rows.push(...streams.map((it) => renderVideoItem(it, p.thumb || p.poster)));
+      rows.push(...streams.map((it) => renderVideoItem(it, m.thumb || m.poster)));
     }
-  } else if (p.src) {
-    rows.push(...pickDirect(p).map((it) => renderVideoItem(it)));
+  } else if (m.src) {
+    rows.push(...pickDirect(m).map((it) => renderVideoItem(it)));
   }
-  const link = pickLink(p);
+  const link = pickLink(m);
   const viaYt = !!link && (blob || !!soc || !!S.data.yt);
   if (viaYt && helperOk()) rows.push(pickYtCard(link, 'Tải bằng yt-dlp từ liên kết của video'));
   if (!rows.length) {
@@ -793,8 +843,12 @@ function pickVideoRows(p) {
   return [...notes, rows.length ? h('div', { class: 'list' }, ...rows) : null];
 }
 
+function imageEntry(u, alt) {
+  return { url: u.url, w: u.w, h: u.h, alt, ext: (extFromUrl(u.url) || dataExt(u.url)).replace('jpeg', 'jpg'), hiUrl: S.settings.preferOriginalImages ? upgradeImageUrl(u.url) : null };
+}
+
 function renderPickImage(u, alt) {
-  const im = { url: u.url, w: u.w, h: u.h, alt, ext: (extFromUrl(u.url) || dataExt(u.url)).replace('jpeg', 'jpg'), hiUrl: S.settings.preferOriginalImages ? upgradeImageUrl(u.url) : null };
+  const im = imageEntry(u, alt);
   const where = u.url.startsWith('data:') ? 'ảnh nhúng trong trang' : hostOf(u.url);
   const sub = h('div', { class: 'sub', title: u.url });
   const paint = () => (sub.textContent = [im.w && im.h ? `${im.w}×${im.h}` : '', im.ext.toUpperCase(), where, im.hiUrl ? 'thử tải bản gốc lớn hơn' : ''].filter(Boolean).join(' · '));
@@ -827,38 +881,125 @@ function renderPickImage(u, alt) {
   );
 }
 
-function pickImageRows(p) {
-  const rows = p.urls.map((u) => renderPickImage(u, p.alt));
-  const link = pickLink(p);
+/** One picked image: every file the page gives for it (shown, srcset, data-*, link). */
+function pickImageRows(m) {
+  const rows = m.urls.map((u) => renderPickImage(u, m.alt));
+  const link = pickLink(m);
   if (link && helperOk()) rows.push(pickYtCard(link, 'Ảnh này dẫn tới một video: tải video bằng yt-dlp'));
-  const note = p.urls.length ? null : notice('Ảnh này không có địa chỉ tải được (ảnh vẽ bằng script hoặc dạng blob).', 'warn');
+  const note = m.urls.length ? null : notice('Ảnh này không có địa chỉ tải được (ảnh vẽ bằng script hoặc dạng blob).', 'warn');
   return [note, rows.length ? h('div', { class: 'list' }, ...rows) : null];
+}
+
+/** Several picked images: a grid like the "Ảnh" tab, all selected at first. */
+function pickImageGrid(images, key) {
+  const seen = new Set();
+  const ims = [];
+  for (const m of images) {
+    const u = m.urls.find((x) => x.how === 'srcset') || m.urls[0];
+    if (!u || seen.has(u.url)) continue;
+    seen.add(u.url);
+    ims.push(imageEntry(u, m.alt));
+  }
+  if (S.pickSel.key !== key) S.pickSel = { key, urls: new Set(ims.map((i) => i.url)) };
+  const sel = S.pickSel.urls;
+  const dl = h('button', { class: 'btn primary', type: 'button' });
+  const all = h('button', { class: 'link', type: 'button' });
+  const sync = () => {
+    dl.textContent = `Tải (${sel.size})`;
+    dl.disabled = !sel.size;
+    all.textContent = sel.size === ims.length ? 'Bỏ chọn' : 'Chọn tất cả';
+  };
+  const grid = h('div', { class: 'grid' });
+  const tiles = ims.map((im) => {
+    const dim = h('span', { class: 'dim' }, im.w && im.h ? `${im.w}×${im.h}` : '');
+    const img = h('img', { src: im.url, loading: 'lazy', alt: im.alt || '', decoding: 'async' });
+    img.addEventListener('load', () => {
+      if (!img.naturalWidth) return;
+      im.w = img.naturalWidth;
+      im.h = img.naturalHeight;
+      dim.textContent = `${im.w}×${im.h}`;
+    });
+    const tile = h(
+      'div',
+      { class: `tile${sel.has(im.url) ? ' sel' : ''}`, title: im.url },
+      img,
+      h('span', { class: 'check' }),
+      h('button', {
+        class: 'one',
+        type: 'button',
+        title: 'Tải ảnh này',
+        html: ICONS.download,
+        onclick: (e) => {
+          e.stopPropagation();
+          downloadImages([im]);
+        },
+      }),
+      dim,
+    );
+    tile.addEventListener('click', () => {
+      if (sel.has(im.url)) sel.delete(im.url);
+      else sel.add(im.url);
+      tile.classList.toggle('sel', sel.has(im.url));
+      sync();
+    });
+    return tile;
+  });
+  grid.append(...tiles);
+  all.addEventListener('click', () => {
+    const on = sel.size !== ims.length;
+    for (const im of ims) on ? sel.add(im.url) : sel.delete(im.url);
+    tiles.forEach((t, i) => t.classList.toggle('sel', sel.has(ims[i].url)));
+    sync();
+  });
+  dl.addEventListener('click', () => downloadImages(ims.filter((im) => sel.has(im.url))));
+  sync();
+  return [h('div', { class: 'img-toolbar pick-grid-bar' }, all, dl), grid];
 }
 
 function renderPick() {
   const body = $('#pickBody');
-  const p = S.data.pick;
+  const p = pickOf(S.data.pick);
   const can = /^(https?|file):/.test(S.tab?.url || '');
   $('#pickStart').disabled = !can;
-  $('#pickStart .lbl').textContent = p ? 'Chọn media khác' : 'Chọn media trên trang';
+  $('#pickStart .lbl').textContent = p ? 'Chọn phần tử khác' : 'Chọn phần tử trên trang';
   $('#pickClear').hidden = !p;
   if (!p) {
     body.replaceChildren(
       h(
         'div',
         { class: 'pick-intro' },
-        h('p', null, can ? 'Bấm "Chọn media trên trang", rồi di chuột lên video hoặc ảnh đang hiển thị và bấm vào nó. Tab này sẽ chỉ hiện cách tải của media đó.' : 'Đây là trang hệ thống của trình duyệt: không chọn được media.'),
-        can ? h('p', { class: 'muted small' }, 'Video bị lớp phủ của trình phát che vẫn chọn được. Nhiều media chồng nhau thì dùng phím ↑ ↓ để đổi. Esc để huỷ.') : null,
+        h(
+          'p',
+          null,
+          can
+            ? 'Bấm "Chọn phần tử trên trang", rồi di chuột lên trang như công cụ chọn phần tử của DevTools và bấm vào phần tử muốn tải: một video, một ảnh, hay cả một khối (bài đăng, bộ ảnh). Tab này chỉ hiện media của phần tử đó.'
+            : 'Đây là trang hệ thống của trình duyệt: không chọn được phần tử.',
+        ),
+        can ? h('p', { class: 'muted small' }, 'Phím ↑ chọn phần tử cha, ↓ quay lại. Video nằm dưới lớp phủ của trình phát vẫn được lấy. Esc để huỷ.') : null,
       ),
     );
     return;
   }
-  // The picked video's own frame is the freshest preview of its file.
-  if (p.src && !p.blob && p.kind !== 'image') {
-    if (p.thumb) S.thumbs.set(p.src, p.thumb);
-    else if (p.poster && !S.thumbs.has(p.src)) S.thumbs.set(p.src, p.poster);
+  const frame = { frameId: p.frameId, frameUrl: p.frameUrl };
+  const videos = p.media.filter((m) => m.kind !== 'image').map((m) => ({ ...m, ...frame }));
+  const images = p.media.filter((m) => m.kind === 'image').map((m) => ({ ...m, ...frame }));
+  // A picked video's own frame is the freshest preview of its file.
+  for (const m of videos) {
+    if (!m.src || m.blob) continue;
+    if (m.thumb) S.thumbs.set(m.src, m.thumb);
+    else if (m.poster && !S.thumbs.has(m.src)) S.thumbs.set(m.src, m.poster);
   }
-  body.replaceChildren(pickSummary(p), ...(p.kind === 'image' ? pickImageRows(p) : pickVideoRows(p)).filter(Boolean));
+  const out = [pickHead(p), pickPath(p)];
+  if (!p.media.length) out.push(notice('Phần tử này không chứa video hay ảnh. Bấm ↑ hoặc một phần tử cha trên thanh đường dẫn để mở rộng vùng chọn.', 'info'));
+  if (videos.length) {
+    out.push(h('div', { class: 'sec-head' }, h('h2', null, `Video (${videos.length})`)));
+    videos.forEach((m, i) => out.push(h('div', { class: 'pick-group' }, videoHead(m, i, videos.length), ...pickVideoRows(m).filter(Boolean))));
+  }
+  if (images.length) {
+    out.push(h('div', { class: 'sec-head' }, h('h2', null, `Ảnh (${images.length})`)));
+    out.push(...(images.length === 1 ? pickImageRows(images[0]) : pickImageGrid(images, `${p.at}:${p.depth}`)).filter(Boolean));
+  }
+  body.replaceChildren(...out.filter(Boolean));
 }
 
 // ================================================================ yt-dlp card

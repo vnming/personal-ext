@@ -371,6 +371,23 @@ const HANDLERS = {
       store.persist(tabId);
     }
   },
+  async 'pick:depth'({ tabId, depth }) {
+    // Moves the selection to another element of its path (parent / child), in the page.
+    const t = await store.getTab(tabId);
+    if (!t.pick) throw new Error('Chưa chọn phần tử nào.');
+    const r = await chrome.tabs.sendMessage(tabId, { type: 'pick:collect', depth }, { frameId: t.pick.frameId }).catch(() => null);
+    if (!r?.info) throw new Error(r?.error || 'Trang đã thay đổi. Hãy chọn lại phần tử.');
+    const { frameId, frameUrl, at } = t.pick;
+    t.pick = { ...cleanPick(r.info), frameId, frameUrl, at, fresh: false };
+    store.persist(tabId);
+    return t.pick;
+  },
+  async 'pick:highlight'({ tabId, depth, off }) {
+    const t = await store.getTab(tabId);
+    if (!t.pick) return;
+    const msg = off ? { type: 'pick:unhighlight' } : { type: 'pick:highlight', depth };
+    chrome.tabs.sendMessage(tabId, msg, { frameId: t.pick.frameId }).catch(() => {});
+  },
   async 'pick:clear'({ tabId }) {
     const t = await store.getTab(tabId);
     t.pick = null;

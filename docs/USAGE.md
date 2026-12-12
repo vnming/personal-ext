@@ -2,7 +2,7 @@
 
 Mở PMT bằng biểu tượng trên thanh công cụ hoặc `Alt+Shift+M`. Popup có bốn tab: **Media**, **Công cụ**, **Tải xuống**, **Cài đặt**. Số trên biểu tượng PMT là số video/luồng tìm được ở tab hiện tại.
 
-Tab **Media** có ba tab con: **Video** (video, audio, luồng HLS/DASH, luồng blob, thẻ yt-dlp), **Ảnh** (lưới ảnh và bộ lọc) và **Chỉ định** (chọn một media trên trang, xem [mục 1.4](#14-chỉ-định-một-media-trên-trang)). Số bên cạnh mỗi tab con là số mục tìm được. PMT nhớ tab con bạn chọn lần trước. Nút **Quét lại** quét cả video lẫn ảnh.
+Tab **Media** có ba tab con: **Video** (video, audio, luồng HLS/DASH, luồng blob, thẻ yt-dlp), **Ảnh** (lưới ảnh và bộ lọc) và **Chỉ định** (chọn một phần tử trên trang và chỉ tải media của nó, xem [mục 1.4](#14-chỉ-định-phần-tử-trên-trang)). Số bên cạnh mỗi tab con là số mục tìm được. PMT nhớ tab con bạn chọn lần trước. Nút **Quét lại** quét cả video lẫn ảnh.
 
 Nhãn ở góc trên phải cho biết trạng thái helper. **Helper** chấm xanh: đã kết nối yt-dlp + ffmpeg. **Chưa có helper**: chỉ dùng được các tính năng trong trình duyệt. **Đang kiểm tra…**: lần đầu PMT kết nối helper (vài giây). PMT nhớ kết quả lần kiểm tra trước nên popup mở ngay; việc kiểm tra lại chạy nền và nhãn tự đổi nếu kết quả khác. Bấm vào nhãn để kiểm tra lại ngay.
 
@@ -112,17 +112,30 @@ Giới hạn:
 - Nếu popup báo "Có video dạng blob nhưng chưa bắt được luồng": tải lại trang (F5) rồi mở PMT. PMT phải chạy trước trình phát mới thấy luồng.
 - Trình phát chạy MediaSource trong Web Worker thì PMT không thấy luồng. Dùng yt-dlp nếu trang được hỗ trợ.
 
-### 1.4. Chỉ định một media trên trang
+### 1.4. Chỉ định phần tử trên trang
 
-Trang có nhiều video hoặc ảnh thì danh sách dài. Tab con **Chỉ định** chỉ hiện cách tải của đúng media bạn chọn trên trang.
+Trang có nhiều video hoặc ảnh thì danh sách dài. Tab con **Chỉ định** chỉ hiện cách tải media của đúng phần tử bạn chọn trên trang. Cách chọn giống công cụ **Chọn phần tử** của DevTools (`Ctrl+Shift+C`).
 
-1. Mở PMT, chọn **Media → Chỉ định**, bấm **Chọn media trên trang**. Popup đóng lại.
-2. Di chuột lên trang. Video, audio hoặc ảnh dưới con trỏ có khung xanh và nhãn (loại, kích thước, độ dài). Video bị lớp phủ của trình phát che vẫn được nhận ra. Media trong iframe cũng chọn được.
-3. Nhiều media chồng lên nhau (ví dụ ảnh bìa nằm trên video): PMT chọn video trước. Bấm **↑ / ↓** để đổi lớp.
-4. Bấm vào media (hoặc nhấn Enter). Cú bấm này không đến được trang, nên video không phát và link không mở. PMT mở lại popup ở tab **Chỉ định**. Nếu trình duyệt không cho tự mở popup, PMT hiện thông báo trên trang: nhấn `Alt+Shift+M`.
+1. Mở PMT, chọn **Media → Chỉ định**, bấm **Chọn phần tử trên trang**. Popup đóng lại.
+2. Di chuột lên trang. Phần tử dưới con trỏ được tô màu như DevTools: cam là lề (margin), vàng là viền, xanh lá là padding, xanh dương là nội dung. Nhãn trên phần tử ghi tên (`thẻ#id.class`), kích thước và số media sẽ lấy, ví dụ "1 video · 3 ảnh". Media sẽ lấy có khung nét đứt: xanh ngọc là media nằm trong phần tử, tím là media nằm dưới phần tử. Phần tử trong iframe cũng chọn được.
+3. Bấm **↑** để chọn phần tử cha (mở rộng vùng chọn, ví dụ cả bài đăng hoặc cả bộ ảnh). Bấm **↓** để quay lại phần tử con.
+4. Bấm chuột (hoặc nhấn Enter) để chọn. Cú bấm không đến được trang, nên video không phát và link không mở. Bấm vào đúng phần tử đang tô thì PMT giữ mức đã chọn bằng ↑/↓. PMT mở lại popup ở tab **Chỉ định**. Nếu trình duyệt không cho tự mở popup, PMT hiện thông báo trên trang: nhấn `Alt+Shift+M`.
 5. Nhấn **Esc** hoặc nút **Huỷ** trên thanh hướng dẫn để thoát mà không chọn.
 
-Tab hiện một thẻ tóm tắt (kích thước, độ dài, đang phát hay tạm dừng, tên miền của iframe nếu media nằm trong iframe), rồi chỉ các mục tải của media đó:
+Media của một phần tử gồm:
+
+- Video, audio, ảnh (từ 24 px), ảnh nền CSS (phần tử từ 40 px) nằm bên trong phần tử, kể cả trong shadow DOM mở.
+- Video nằm dưới phần tử tại điểm bạn bấm. Vì vậy bấm vào lớp phủ trong suốt của trình phát vẫn lấy được video bên dưới.
+- Ảnh nằm dưới phần tử tại điểm bấm, chỉ khi phần tử không chứa media nào.
+
+Popup hiện:
+
+- Thẻ tóm tắt: tên phần tử, kích thước trên trang, số video và ảnh, tên miền của iframe nếu phần tử nằm trong iframe.
+- Thanh đường dẫn từ `html` đến phần tử đã chọn, như thanh dưới cùng của DevTools. Bấm một mục để mở rộng hoặc thu hẹp vùng chọn: PMT đọc lại media của phần tử đó trên trang, không cần chọn lại. Nút ↑/↓ bên trái làm việc tương tự. Di chuột lên một mục thì phần tử đó được tô trên trang.
+- Mỗi video một nhóm: tên, kích thước, độ dài, đang phát hay tạm dừng, ghi chú nếu video nằm dưới phần tử; rồi các mục tải của video đó (bảng dưới).
+- Ảnh: một ảnh thì hiện mọi bản tải được (bảng dưới). Nhiều ảnh thì hiện lưới như tab **Ảnh**, chọn sẵn tất cả, mỗi ô lấy bản lớn nhất trong `srcset` nếu có. Bấm ô để bỏ chọn, bấm **Tải (n)** để tải các ảnh đã chọn.
+
+Phần tử không chứa media thì popup báo và gợi ý bấm ↑ hoặc một phần tử cha. Trang đã thay đổi (phần tử bị xoá) thì không đổi vùng chọn được: chọn lại.
 
 | Media đã chọn | Tab hiện |
 |---|---|
@@ -132,7 +145,7 @@ Tab hiện một thẻ tóm tắt (kích thước, độ dài, đang phát hay t
 | Video có link bài đăng hoặc trang xem (cần helper) | Thẻ **Tải bằng yt-dlp từ liên kết của video**: tải đúng bài đó thay vì cả trang. Hữu ích trên bảng tin |
 | Ảnh | Ảnh đang hiển thị, bản lớn nhất trong `srcset`, bản gốc khai báo trong thuộc tính `data-*`, ảnh gốc từ link bao quanh; hoặc ảnh nền CSS, ảnh trong SVG. Kích thước ghi là của chính file ảnh. Ảnh nằm trong link tới một video (và có helper) thì có thêm thẻ yt-dlp |
 
-PMT giữ lựa chọn đến khi bạn bấm **Bỏ chọn**, chọn media khác, hoặc tải lại hay chuyển trang. Bấm **Chọn media khác** để chọn lại.
+PMT giữ lựa chọn đến khi bạn bấm **Bỏ chọn**, chọn phần tử khác, hoặc tải lại hay chuyển trang. Bấm **Chọn phần tử khác** để chọn lại.
 
 Không tải được: video phát từ camera hoặc cuộc gọi (WebRTC), ảnh vẽ bằng script hoặc ảnh dạng `blob:`. Video `blob:` mà popup báo "Chưa bắt được dữ liệu": tải lại trang (F5), phát vài giây rồi chọn lại.
 
@@ -144,7 +157,7 @@ Tab con **Ảnh** trong tab Media liệt kê ảnh trong trang (kể cả trong 
 - **Lọc định dạng**: JPG, PNG, WEBP, GIF, SVG, AVIF.
 - Bấm vào ảnh để chọn, **Chọn tất cả** để chọn mọi ảnh đang hiện, rồi **Tải (n)**.
 - Rê chuột lên ảnh rồi bấm biểu tượng tải để lưu riêng ảnh đó.
-- Muốn tải đúng một ảnh đang thấy trên trang mà không tìm trong lưới: dùng tab con **Chỉ định** ([mục 1.4](#14-chỉ-định-một-media-trên-trang)).
+- Muốn tải đúng một ảnh đang thấy trên trang mà không tìm trong lưới: dùng tab con **Chỉ định** ([mục 1.4](#14-chỉ-định-phần-tử-trên-trang)).
 - Nhãn **HD**: PMT nhận ra đây là bản thu nhỏ và sẽ thử tải bản gốc lớn hơn (Twitter/X `name=orig`, Pinterest `originals`, WordPress `-300x200`, Google `=s0`, Shopify `_300x`). PMT chỉ dùng bản gốc nếu nó tải được và thật sự lớn hơn. Tắt trong **Cài đặt → Thử tải bản gốc lớn hơn**.
 - Ảnh chặn hotlink vẫn tải được nhờ Referer của trang.
 

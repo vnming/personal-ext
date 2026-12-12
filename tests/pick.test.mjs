@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanPick, igCodeToId, linkIds, matchSocial, pickLink, streamsFor } from '../extension/lib/pick.js';
+import { cleanPick, elLabel, igCodeToId, linkIds, matchSocial, pickLink, streamsFor } from '../extension/lib/pick.js';
 
-test('cleanPick keeps known fields with safe URLs and bounded sizes', () => {
-  const p = cleanPick({
+const one = (m) => cleanPick({ media: [m] }).media[0];
+
+test('cleanPick: one media item keeps known fields with safe URLs and bounded sizes', () => {
+  const p = one({
     kind: 'video',
     src: 'blob:https://a.example/1234',
     blob: true,
@@ -14,6 +16,7 @@ test('cleanPick keeps known fields with safe URLs and bounded sizes', () => {
     evil: 'x',
     duration: 'NaN',
     paused: false,
+    under: 1,
   });
   assert.equal(p.kind, 'video');
   assert.equal(p.src, 'blob:https://a.example/1234');
@@ -24,9 +27,10 @@ test('cleanPick keeps known fields with safe URLs and bounded sizes', () => {
   assert.deepEqual(p.links, ['https://www.facebook.com/watch/?v=123456789']);
   assert.equal(p.duration, 0);
   assert.equal(p.paused, false);
+  assert.equal(p.under, true);
   assert.equal('evil' in p, false);
 
-  const img = cleanPick({ kind: 'image', urls: [{ url: 'https://a.example/x.jpg', how: 'srcset', w: 800 }, { url: 'blob:https://a.example/9', how: 'img' }, { url: 'data:image/png;base64,AAAA', how: 'weird' }] });
+  const img = one({ kind: 'image', urls: [{ url: 'https://a.example/x.jpg', how: 'srcset', w: 800 }, { url: 'blob:https://a.example/9', how: 'img' }, { url: 'data:image/png;base64,AAAA', how: 'weird' }] });
   assert.deepEqual(
     img.urls.map((u) => [u.url.slice(0, 22), u.how]),
     [
@@ -34,10 +38,38 @@ test('cleanPick keeps known fields with safe URLs and bounded sizes', () => {
       ['data:image/png;base64,', 'img'],
     ],
   );
+  assert.equal(one({ kind: 'script' }).kind, 'video');
+  assert.equal(one({ src: 'https://a.example/v.mp4', blob: true }).blob, false, 'blob flag needs a blob: URL');
+});
+
+test('cleanPick: element, path, depth and limits over the whole selection', () => {
   const big = `data:image/png;base64,${'A'.repeat(1.2e6)}`;
-  assert.equal(cleanPick({ kind: 'image', urls: [{ url: big }, { url: big }, { url: 'https://a.example/y.png' }] }).urls.length, 2, 'data: images capped at 2 MB in total');
-  assert.equal(cleanPick({ kind: 'script' }).kind, 'video');
-  assert.equal(cleanPick({ src: 'https://a.example/v.mp4', blob: true }).blob, false, 'blob flag needs a blob: URL');
+  const jpeg = `data:image/jpeg;base64,${'B'.repeat(100)}`;
+  const p = cleanPick({
+    title: 'T',
+    el: { tag: 'div<script>', id: 'player', cls: ['a', 'b', 'c', 'd'], w: 640, h: 360 },
+    path: Array.from({ length: 50 }, (_, i) => ({ tag: i ? 'div' : 'html', cls: [] })),
+    depth: 99,
+    media: [
+      { kind: 'image', urls: [{ url: big }] },
+      { kind: 'image', urls: [{ url: big }, { url: 'https://a.example/y.png' }] },
+      ...Array.from({ length: 80 }, () => ({ kind: 'video', src: 'https://a.example/v.mp4', thumb: jpeg })),
+    ],
+  });
+  assert.deepEqual(p.el, { tag: 'divscript', id: 'player', cls: ['a', 'b', 'c'], w: 640, h: 360 });
+  assert.equal(p.path.length, 40);
+  assert.equal(p.depth, 39, 'depth stays inside the path');
+  assert.equal(p.media.length, 60);
+  assert.equal(p.media[0].urls.length, 1);
+  assert.deepEqual(p.media[1].urls.map((u) => u.url), ['https://a.example/y.png'], 'data: images capped at 2 MB in total');
+  assert.equal(p.media.filter((m) => m.thumb).length, 6, 'at most 6 video frames');
+  // Older pickers sent one media item at the top level.
+  const old = cleanPick({ kind: 'video', src: 'https://a.example/v.mp4', title: 'x' });
+  assert.equal(old.media.length, 1);
+  assert.equal(old.media[0].src, 'https://a.example/v.mp4');
+  assert.equal(old.el, null);
+  assert.equal(elLabel(p.el), 'divscript#player.a.b.c');
+  assert.equal(elLabel({ tag: 'video', id: '', cls: [] }), 'video');
 });
 
 test('igCodeToId decodes Instagram shortcodes', () => {

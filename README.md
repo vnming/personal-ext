@@ -7,7 +7,7 @@ Extension cá nhân cho **Chrome và Edge** (Manifest V3), chạy hoàn toàn tr
 | Quét media | Bắt video, audio, luồng HLS (`.m3u8`), DASH (`.mpd`) từ lưu lượng mạng; quét ảnh trong trang (kể cả `srcset`, lazy-load, ảnh nền CSS, shadow DOM, iframe) |
 | Tải về | File trực tiếp, ảnh hàng loạt, HLS ghép ngay trong trình duyệt, tự chọn chất lượng tốt nhất **≤ 1080p** (đổi được) |
 | Mạng xã hội | Story, reels, bài đăng Facebook / Instagram / Threads / TikTok / X: đọc dữ liệu trình phát của trang, liệt kê mọi chất lượng, ghép hình + tiếng thành 1 file MP4 ngay trong trình duyệt (không cần helper) |
-| Chỉ định media | Chọn đúng một video hoặc ảnh đang hiển thị trên trang (kể cả bị lớp phủ che, trong iframe), popup chỉ hiện cách tải của media đó |
+| Chỉ định phần tử | Chọn một phần tử trên trang như công cụ chọn phần tử của DevTools (↑ phần tử cha, thanh đường dẫn để mở rộng/thu hẹp); popup chỉ hiện cách tải các video và ảnh của phần tử đó, kể cả video bị lớp phủ che và trong iframe |
 | Trang chặn tải | Không phụ thuộc chuột phải hay nút tải; tự gửi Referer của trang khi server chống hotlink; tải trọn video `blob:` (MSE) khi trang giấu link, không cần phát hết |
 | Helper (tuỳ chọn) | yt-dlp + ffmpeg qua Native Messaging: YouTube, Facebook, TikTok, X, Vimeo…, ghép video+audio thành MP4, HLS mã hoá AES-128, luồng live |
 | Vị trí lưu | Chọn trong popup: thư mục Downloads (đặt tên thư mục con), hỏi nơi lưu mỗi lần, hoặc thư mục bất kỳ trên máy như `D:\Video` (helper chuyển file sang) |
@@ -30,7 +30,7 @@ Chi tiết: [docs/INSTALL.md](docs/INSTALL.md) · Hướng dẫn sử dụng: [d
 extension/            Mã extension (load unpacked thư mục này)
   manifest.json       MV3, có "key" để ID cố định: gkdagnddcjphinpipcoalbbmldfccflf
   background/         Service worker: sniffer, jobs, screenshot, native client, DNR rules
-  content/            social.js + hook.js (MAIN world), bridge.js, scanner.js, media-pick.js (chọn media trên trang), picker.js, capture.js, region.js
+  content/            social.js + hook.js (MAIN world), bridge.js, scanner.js, media-pick.js (chọn phần tử trên trang như DevTools), picker.js, capture.js, region.js
   offscreen/          Blob URL, ghép đoạn HLS, ghép ảnh chụp, tải dự phòng có Referer
   receiver/           Frame ẩn nhận dữ liệu video blob (MSE), ghép MP4 (lib/fmp4.js) và lưu bằng chrome.downloads
   popup/ options/     Giao diện (popup/thumbs.js: ảnh xem trước video)

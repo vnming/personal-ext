@@ -1,9 +1,11 @@
-// Media picked on the page ("Chỉ định" tab): cleaning what the picker sent, and finding
+// Element picked on the page ("Chỉ định" tab): cleaning what the picker sent, and finding
 // the download entries that belong to it. Pure functions, shared by the service worker,
 // the popup and the unit tests.
 
 const VIDEO_KINDS = new Set(['video', 'audio', 'image']);
 const IMAGE_HOW = new Set(['img', 'srcset', 'lazy', 'link', 'bg', 'svg']);
+const MAX_MEDIA = 60;
+const MAX_THUMBS = 6;
 const IG_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
 const num = (v) => (Number.isFinite(+v) && +v > 0 ? +v : 0);
@@ -21,18 +23,15 @@ const mediaUrl = (v) => {
 };
 const list = (v, n) => (Array.isArray(v) ? v.slice(0, n) : []);
 
-/**
- * Keeps only known fields of the picker's message, with bounded sizes (it is stored in
- * the session storage of the tab).
- */
-export function cleanPick(i = {}) {
-  const kind = VIDEO_KINDS.has(i.kind) ? i.kind : 'video';
+/** One media item of a selection (video, audio or image), bounded in size. */
+function cleanMedia(i, budget) {
+  const kind = VIDEO_KINDS.has(i?.kind) ? i.kind : 'video';
   const thumb = String(i.thumb || '');
-  let inline = 0; // bytes of data: images kept so far (session storage holds about 10 MB)
-  const fits = (u) => !u.startsWith('data:') || (inline += u.length) <= 2e6;
+  const keepThumb = /^data:image\/jpeg;base64,/.test(thumb) && thumb.length < 300000 && budget.thumbs-- > 0;
+  const fits = (u) => !u.startsWith('data:') || (budget.inline += u.length) <= 2e6;
   return {
     kind,
-    title: str(i.title, 200),
+    under: !!i.under, // covered by the selected element, not inside it
     alt: str(i.alt, 120),
     src: mediaUrl(i.src),
     blob: !!i.blob && /^blob:/i.test(String(i.src || '')),
@@ -42,7 +41,7 @@ export function cleanPick(i = {}) {
       .map((s) => ({ url: httpUrl(s?.url), type: str(s?.type, 80), label: str(s?.label, 40) }))
       .filter((s) => s.url),
     poster: httpUrl(i.poster),
-    thumb: /^data:image\/jpeg;base64,/.test(thumb) && thumb.length < 300000 ? thumb : '',
+    thumb: keepThumb ? thumb : '',
     w: num(i.w),
     h: num(i.h),
     duration: num(i.duration),
@@ -57,6 +56,42 @@ export function cleanPick(i = {}) {
     near: list(i.near, 6).map(httpUrl).filter(Boolean),
     pageLink: httpUrl(i.pageLink),
   };
+}
+
+/** Selector parts and size of an element ("div#id.cls"). */
+function cleanEl(e) {
+  return {
+    tag: str(e?.tag, 30).replace(/[^\w-]/g, '') || 'div',
+    id: str(e?.id, 60),
+    cls: list(e?.cls, 3).map((c) => str(c, 40)),
+    w: num(e?.w),
+    h: num(e?.h),
+  };
+}
+
+/**
+ * Keeps only known fields of the picker's message, with bounded sizes (it is stored in
+ * the session storage of the tab): the selected element, its path from <html>, and the
+ * media of the selection.
+ */
+export function cleanPick(i = {}) {
+  const budget = { inline: 0, thumbs: MAX_THUMBS }; // data: images and frames take room
+  // Pickers before element selection sent a single media item.
+  const media = Array.isArray(i.media) ? list(i.media, MAX_MEDIA) : i.kind ? [i] : [];
+  const path = list(i.path, 40).map(cleanEl);
+  return {
+    title: str(i.title, 200),
+    el: i.el ? cleanEl(i.el) : null,
+    path,
+    depth: Math.min(Math.floor(num(i.depth)), Math.max(0, path.length - 1)),
+    media: media.map((m) => cleanMedia(m || {}, budget)),
+  };
+}
+
+/** "div#player.a.b" */
+export function elLabel(e) {
+  if (!e) return '';
+  return `${e.tag}${e.id ? `#${e.id}` : ''}${e.cls?.length ? `.${e.cls.join('.')}` : ''}`;
 }
 
 /** Instagram shortcode (/p/<code>/, /reel/<code>/) -> numeric media id. */

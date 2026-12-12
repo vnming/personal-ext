@@ -208,7 +208,7 @@ input[type="number"] {
 
 .empty { color: var(--fg-3); text-align: center; padding: 14px 8px; margin: 0; font-size: 12px; }
 
-/* "Chỉ định": one media picked on the page */
+/* "Chỉ định": an element picked on the page, like the inspector's "select an element" */
 .pick-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 #pickStart { display: inline-flex; align-items: center; gap: 6px; }
 .ti-in svg { width: 15px; height: 15px; display: block; }
@@ -225,6 +225,33 @@ input[type="number"] {
 }
 .pick-prev .thumb { width: 100%; height: auto; max-height: 180px; object-fit: contain; border-radius: 0; background: none; }
 #pickBody > .notice { margin-bottom: 8px; }
+.ibtn:disabled { opacity: .4; cursor: default; background: var(--bg-2); }
+.eln { font: 12px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.eln .tag { color: #881280; }
+.eln .id { color: #1a1aa6; }
+.eln .cls { color: #994500; }
+@media (prefers-color-scheme: dark) {
+  .eln .tag { color: #d48ae0; }
+  .eln .id { color: #9cc8f5; }
+  .eln .cls { color: #e8a36f; }
+}
+.pick-sum .title .eln { font-size: 13px; }
+.pick-path { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
+.pick-path .ibtn { flex: none; width: 24px; height: 24px; font-size: 13px; }
+.crumbs { flex: 1; min-width: 0; display: flex; gap: 11px; overflow-x: auto; scrollbar-width: thin; padding: 0 0 2px 2px; }
+.crumb {
+  position: relative; flex: none; display: inline-flex; align-items: center; white-space: nowrap; cursor: pointer;
+  border: 1px solid transparent; background: none; border-radius: 4px; padding: 1px 5px; color: inherit;
+}
+.crumb:not(:first-child)::before { content: "›"; position: absolute; left: -9px; color: var(--fg-3); pointer-events: none; }
+.crumb:hover { background: var(--bg-3); }
+.crumb.cur { background: var(--accent-bg); border-color: var(--accent); }
+.crumb.below { opacity: .55; }
+.crumb:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pick-group { margin-bottom: 10px; }
+.pick-group + .pick-group { border-top: 1px dashed var(--line); padding-top: 8px; }
+.pick-mhead { font-size: 12px; font-weight: 500; color: var(--fg-2); margin-bottom: 6px; }
+.pick-grid-bar { justify-content: flex-end; }
 
 /* images */
 .img-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }

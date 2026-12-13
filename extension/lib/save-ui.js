@@ -18,15 +18,6 @@ export function versionAtLeast(a, b) {
   return true;
 }
 
-/** Folder-name rule used for the sub-folder inside Downloads. */
-export function cleanSubdir(v) {
-  const name = String(v || '')
-    .replace(/[\u0000-\u001f<>:"/\\|?*~%]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .replace(/^[.\s]+|[.\s]+$/g, '');
-  return Array.from(name).slice(0, 60).join('').trim() || 'PMT';
-}
-
 function h(tag, props = {}, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
@@ -100,20 +91,50 @@ export function mountSaveLocation(root, opts = {}) {
   const ids = `pmt-save-${Math.random().toString(36).slice(2, 7)}`;
 
   const radio = (value) => h('input', { type: 'radio', name: ids, value });
-  const r = { downloads: radio('downloads'), ask: radio('ask'), folder: radio('folder') };
+  const r = { folder: radio('folder'), downloads: radio('downloads'), ask: radio('ask') };
 
-  // --- option 1: browser Downloads folder
-  const subdir = h('input', { type: 'text', spellcheck: 'false', placeholder: 'PMT', 'aria-label': 'Thư mục con trong Downloads' });
+  // --- option 1 (default): PMT's own folder, files go straight into it (helper moves them)
+  const dirInput = h('input', { type: 'text', spellcheck: 'false', placeholder: isWin() ? 'Ví dụ: D:\\Video' : '/home/ban/Video', 'aria-label': 'Thư mục lưu' });
+  const pickBtn = h('button', { type: 'button', class: 'pmt-btn primary' }, 'Chọn thư mục…');
+  const useBtn = h('button', { type: 'button', class: 'pmt-btn', hidden: true }, 'Dùng đường dẫn này');
+  const resetBtn = h('button', { type: 'button', class: 'pmt-link', hidden: true }, 'Về mặc định (thư mục Downloads của bạn)');
+  const folderNow = h('div', { class: 'desc' });
+  const folderMsg = h('div', { class: 'msg' });
+  const folderNeed = h('div', { class: 'msg warn' });
+  const optFolder = h(
+    'div',
+    { class: 'opt' },
+    h(
+      'label',
+      {},
+      r.folder,
+      h('span', {}, h('b', { text: 'Thư mục lưu của PMT' }), h('div', { class: 'desc', text: `Mặc định. Lưu thẳng vào thư mục này, không tạo thư mục con. Không phụ thuộc thư mục tải về đặt trong ${BROWSER}.` })),
+    ),
+    h(
+      'div',
+      { class: 'body', 'data-for': 'folder' },
+      folderNeed,
+      h('div', { class: 'row' }, dirInput, pickBtn, useBtn),
+      folderNow,
+      resetBtn,
+      folderMsg,
+      h('div', {
+        class: 'desc',
+        text: `${BROWSER} tải file vào thư mục Downloads của ${BROWSER} trước, xong helper chuyển sang đây (danh sách tải của ${BROWSER} ghi "đã xoá": bình thường). Chưa có helper thì file nằm lại trong thư mục Downloads của ${BROWSER}.`,
+      }),
+    ),
+  );
+
+  // --- option 2: the browser's Downloads folder
   const dlPath = h('div', { class: 'path' });
   const dlNote = h('div', { class: 'desc' });
   const optDownloads = h(
     'div',
     { class: 'opt' },
-    h('label', {}, r.downloads, h('span', {}, h('b', { text: `Thư mục Downloads của ${BROWSER}` }), h('div', { class: 'desc', text: 'Mặc định. Mỗi trang web một thư mục con.' }))),
+    h('label', {}, r.downloads, h('span', {}, h('b', { text: `Thư mục Downloads của ${BROWSER}` }), h('div', { class: 'desc', text: `Lưu thẳng vào thư mục tải về đặt trong ${BROWSER}. Không cần helper.` }))),
     h(
       'div',
       { class: 'body', 'data-for': 'downloads' },
-      h('div', { class: 'row' }, h('span', { text: 'Thư mục con:' }), subdir),
       h('div', { class: 'row' }, h('span', { text: 'Đang lưu vào:' })),
       dlPath,
       dlNote,
@@ -121,7 +142,7 @@ export function mountSaveLocation(root, opts = {}) {
     ),
   );
 
-  // --- option 2: ask every time
+  // --- option 3: ask every time
   const optAsk = h(
     'div',
     { class: 'opt' },
@@ -129,34 +150,11 @@ export function mountSaveLocation(root, opts = {}) {
     h(
       'div',
       { class: 'body', 'data-for': 'ask' },
-      h('div', { class: 'desc', text: 'Không hỏi với: tải nhiều ảnh một lúc, track riêng của video blob (WebM, chế độ dự phòng) và file do helper tải (yt-dlp/ffmpeg). Các file đó vào thư mục Downloads như lựa chọn đầu tiên.' }),
+      h('div', { class: 'desc', text: `Không hỏi với: tải nhiều ảnh một lúc, track riêng của video blob (WebM, chế độ dự phòng) và file do helper tải (yt-dlp/ffmpeg). Các file đó vào thư mục Downloads của ${BROWSER}.` }),
     ),
   );
 
-  // --- option 3: a folder of the user's choice (helper moves files there)
-  const dirInput = h('input', { type: 'text', spellcheck: 'false', placeholder: isWin() ? 'Ví dụ: D:\\Video\\PMT' : '/home/ban/Video', 'aria-label': 'Thư mục lưu' });
-  const pickBtn = h('button', { type: 'button', class: 'pmt-btn primary' }, 'Chọn thư mục…');
-  const useBtn = h('button', { type: 'button', class: 'pmt-btn', hidden: true }, 'Dùng đường dẫn này');
-  const folderMsg = h('div', { class: 'msg' });
-  const folderNeed = h('div', { class: 'msg warn' });
-  const optFolder = h(
-    'div',
-    { class: 'opt' },
-    h('label', {}, r.folder, h('span', {}, h('b', { text: 'Thư mục riêng trên máy' }), h('div', { class: 'desc', text: 'Ổ, thư mục bất kỳ (D:\\, ổ USB, thư mục mạng…). Cần helper.' }))),
-    h(
-      'div',
-      { class: 'body', 'data-for': 'folder' },
-      folderNeed,
-      h('div', { class: 'row' }, dirInput, pickBtn, useBtn),
-      folderMsg,
-      h('div', {
-        class: 'desc',
-        text: `File tải về Downloads trước, xong thì helper chuyển sang thư mục này (mỗi trang web một thư mục con). Danh sách tải của ${BROWSER} sẽ ghi "đã xoá" cho các file đó: bình thường. File do helper tải thì lưu thẳng vào đây.`,
-      }),
-    ),
-  );
-
-  const box = h('div', { class: 'pmt-save' }, optDownloads, optAsk, optFolder);
+  const box = h('div', { class: 'pmt-save' }, optFolder, optDownloads, optAsk);
   root.replaceChildren(box);
 
   const helperReady = () => !!state.info?.helper?.ok && versionAtLeast(state.info.helper.version, MIN_HELPER);
@@ -165,37 +163,42 @@ export function mountSaveLocation(root, opts = {}) {
     folderMsg.className = `msg ${cls}`;
     folderMsg.textContent = text;
   };
+  /** The folder mode 'folder' saves into now: the one set, else the user's Downloads folder. */
+  const folderOf = () => state.s?.saveDir || state.info?.defaultDir || '';
 
   function render() {
     const s = state.s;
     if (!s) return;
-    const mode = ['downloads', 'ask', 'folder'].includes(s.saveMode) ? s.saveMode : 'downloads';
+    const mode = ['downloads', 'ask', 'folder'].includes(s.saveMode) ? s.saveMode : 'folder';
     const shown = state.picking ? 'folder' : mode;
     for (const [k, el] of Object.entries(r)) el.checked = k === shown;
-    for (const [k, el] of [['downloads', optDownloads], ['ask', optAsk], ['folder', optFolder]]) {
+    for (const [k, el] of [['folder', optFolder], ['downloads', optDownloads], ['ask', optAsk]]) {
       el.classList.toggle('on', k === shown);
       el.querySelector('.body').hidden = k !== shown;
     }
-    if (document.activeElement !== subdir) subdir.value = s.subdir || 'PMT';
     const root = state.info?.downloadsRoot || '';
-    const sep = root.includes('/') && !root.includes('\\') ? '/' : '\\';
-    dlPath.textContent = `${root || 'Downloads'}${sep}${s.subdir || 'PMT'}${sep}<tên trang web>`;
+    dlPath.textContent = root || 'Downloads';
     dlNote.textContent = root ? '' : 'Đường dẫn đầy đủ hiện ra sau lần tải đầu tiên.';
 
-    if (document.activeElement !== dirInput) dirInput.value = s.saveDir || '';
-    dirInput.title = s.saveDir || '';
-    useBtn.hidden = !dirInput.value.trim() || dirInput.value.trim() === (s.saveDir || '');
+    const dir = folderOf();
+    if (document.activeElement !== dirInput) dirInput.value = dir;
+    dirInput.title = dir;
+    const typed = dirInput.value.trim();
+    useBtn.hidden = typed === dir || (!typed && !s.saveDir);
+    useBtn.textContent = typed ? 'Dùng đường dẫn này' : 'Dùng thư mục mặc định';
+    resetBtn.hidden = !s.saveDir;
+    folderNow.textContent = !s.saveDir && dir ? 'Đang dùng thư mục mặc định: thư mục Downloads của bạn.' : '';
     const ready = helperReady();
-    optFolder.classList.toggle('off', !!state.info && !ready && mode !== 'folder');
     pickBtn.disabled = !ready || state.picking;
-    useBtn.disabled = !ready;
+    useBtn.disabled = !ready && !!typed;
+    dirInput.disabled = !ready;
     if (!state.info) folderNeed.textContent = '';
     else if (!state.info.helper.ok) {
-      folderNeed.textContent = mode === 'folder' ? 'Helper không chạy: file đang nằm lại trong thư mục Downloads. Cài/kiểm tra lại helper trong trang Cài đặt.' : 'Cần cài helper (helper\\install.cmd) để dùng lựa chọn này.';
+      folderNeed.textContent = mode === 'folder' ? `Helper không chạy: file đang nằm trong thư mục Downloads của ${BROWSER}. Cài/kiểm tra lại helper (helper\\install.cmd).` : 'Cần cài helper (helper\\install.cmd) để dùng lựa chọn này.';
     } else if (!ready) {
       folderNeed.textContent = `Helper ${state.info.helper.version || ''} quá cũ, cần ${MIN_HELPER}+. Chạy lại helper\\install.cmd.`;
     } else folderNeed.textContent = '';
-    pickBtn.textContent = state.picking ? 'Đang mở hộp thoại…' : s.saveDir ? 'Đổi…' : 'Chọn thư mục…';
+    pickBtn.textContent = state.picking ? 'Đang mở hộp thoại…' : 'Chọn thư mục…';
   }
 
   async function refresh() {
@@ -225,14 +228,15 @@ export function mountSaveLocation(root, opts = {}) {
     await refresh();
   }
 
-  async function useTyped() {
-    const dir = dirInput.value.trim();
-    if (!dir) return;
+  /** Saves the typed folder; an empty field goes back to the default folder. */
+  async function useTyped(value = dirInput.value) {
+    const dir = value.trim();
+    if (dir && dir === state.s?.saveDir) return;
     useBtn.disabled = true;
     try {
       const res = await send({ type: 'save:setDir', dir });
-      dirInput.value = res.path;
-      setMsg(`Đã lưu: file mới sẽ vào ${res.path}`, 'ok');
+      dirInput.value = res.path || '';
+      setMsg(res.reset ? `Đã về mặc định: file mới sẽ vào ${res.path || 'thư mục Downloads của bạn'}` : `Đã lưu: file mới sẽ vào ${res.path}`, 'ok');
       saved();
     } catch (e) {
       setMsg(e.message, 'err');
@@ -242,33 +246,20 @@ export function mountSaveLocation(root, opts = {}) {
 
   async function chooseMode(mode) {
     setMsg('');
-    if (mode === 'folder') {
-      if (!helperReady()) {
-        render();
-        setMsg(folderNeed.textContent || 'Cần helper.', 'err');
-        return;
-      }
-      // Nothing chosen yet: the saved mode stays as it is until a folder is picked.
-      if (!state.s.saveDir) return pick();
-    }
     await setSettings({ saveMode: mode });
     saved();
     await refresh();
   }
 
   for (const [mode, el] of Object.entries(r)) el.addEventListener('change', () => el.checked && chooseMode(mode));
-  subdir.addEventListener('change', async () => {
-    subdir.value = cleanSubdir(subdir.value);
-    await setSettings({ subdir: subdir.value });
-    saved();
-  });
   dirInput.addEventListener('input', render);
   dirInput.addEventListener('keydown', (e) => e.key === 'Enter' && useTyped());
-  useBtn.addEventListener('click', useTyped);
+  useBtn.addEventListener('click', () => useTyped());
+  resetBtn.addEventListener('click', () => useTyped(''));
   pickBtn.addEventListener('click', pick);
 
   const onStore = (ch, area) => {
-    if (area === 'local' && (ch.settings || ch.downloadsRoot)) refresh();
+    if (area === 'local' && (ch.settings || ch.downloadsRoot || ch.helperStatus)) refresh();
   };
   chrome.storage.onChanged.addListener(onStore);
   refresh();

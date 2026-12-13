@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { classify, sniffPlaylist } from '../extension/lib/detect.js';
 import { upgradeImageUrl } from '../extension/lib/imgup.js';
-import { sanitizeFilename, formatBytes, formatDuration, stripRangeParams, extFromUrl, baseNameFromUrl, hashId, mapLimit, downloadsRootFrom, joinPath } from '../extension/lib/util.js';
-import { versionAtLeast, cleanSubdir } from '../extension/lib/save-ui.js';
+import { sanitizeFilename, formatBytes, formatDuration, stripRangeParams, extFromUrl, baseNameFromUrl, hashId, mapLimit, downloadsRootFrom } from '../extension/lib/util.js';
+import { versionAtLeast } from '../extension/lib/save-ui.js';
+import { migrate, DEFAULTS } from '../extension/lib/settings.js';
 
 const c = (url, mime, extra = {}) => classify({ url, mime, ...extra })?.kind ?? null;
 
@@ -108,17 +109,34 @@ test('save location: Downloads root learned from a finished download', () => {
   assert.equal(downloadsRootFrom('/home/a/Downloads/PMT/s/v.mp4', 'PMT/s/v.mp4'), '/home/a/Downloads');
   assert.equal(downloadsRootFrom('E:\\Other\\v.mp4', 'PMT/s/v.mp4'), '', 'saved elsewhere (Save as)');
   assert.equal(downloadsRootFrom('', 'a.mp4'), '');
-  assert.equal(joinPath('C:\\Users\\a\\Downloads\\', 'PMT', '', 'x'), 'C:\\Users\\a\\Downloads\\PMT\\x');
-  assert.equal(joinPath('/home/a', 'PMT'), '/home/a/PMT');
+  // Files now go straight into the folder.
+  assert.equal(downloadsRootFrom('C:\\Users\\a\\Downloads\\v (1).mp4', 'v.mp4'), 'C:\\Users\\a\\Downloads');
+  assert.equal(downloadsRootFrom('/home/a/Downloads/v.mp4', 'v.mp4'), '/home/a/Downloads');
 });
 
-test('save location: helper version gate and sub-folder names', () => {
+test('save location: helper version gate', () => {
   assert.equal(versionAtLeast('0.2.0', '0.2.0'), true);
   assert.equal(versionAtLeast('0.10.0', '0.2.0'), true);
   assert.equal(versionAtLeast('0.1.9', '0.2.0'), false);
   assert.equal(versionAtLeast('', '0.2.0'), false);
-  assert.equal(cleanSubdir(' Video/Mạng xã hội: 2026 '), 'Video Mạng xã hội 2026');
-  assert.equal(cleanSubdir('..\\'), 'PMT');
-  assert.equal(cleanSubdir('.ẩn.'), 'ẩn');
-  assert.equal(cleanSubdir(''), 'PMT');
+});
+
+test('save location: PMT folder by default, old settings move to it', () => {
+  assert.equal(DEFAULTS.saveMode, 'folder');
+  assert.equal(DEFAULTS.saveDir, '');
+  assert.equal('subdir' in DEFAULTS, false);
+  const fresh = { ...DEFAULTS };
+  assert.deepEqual(migrate(fresh, undefined), fresh, 'nothing saved yet');
+  // Settings saved by older versions hold every default of that time.
+  const old = { ...DEFAULTS, saveVersion: undefined, saveMode: 'downloads', subdir: 'PMT', maxHeight: 720 };
+  const m = migrate(old, { saveMode: 'downloads', subdir: 'PMT', maxHeight: 720 });
+  assert.equal(m.saveMode, 'folder');
+  assert.equal(m.saveVersion, 2);
+  assert.equal(m.maxHeight, 720);
+  assert.equal('subdir' in m, false);
+  // A folder or "ask" chosen before stays.
+  assert.equal(migrate({ ...DEFAULTS, saveMode: 'folder', saveDir: 'D:\\V' }, { saveMode: 'folder', saveDir: 'D:\\V' }).saveDir, 'D:\\V');
+  assert.equal(migrate({ ...DEFAULTS, saveMode: 'ask' }, { saveMode: 'ask' }).saveMode, 'ask');
+  // From version 2 on, "Downloads of the browser" is a choice and stays.
+  assert.equal(migrate({ ...DEFAULTS, saveMode: 'downloads' }, { saveMode: 'downloads', saveVersion: 2 }).saveMode, 'downloads');
 });

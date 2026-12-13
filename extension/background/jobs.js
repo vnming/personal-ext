@@ -1,7 +1,8 @@
 // Download jobs: browser downloads, image batches, in-browser HLS assembly,
 // helper (yt-dlp / ffmpeg) jobs, and "blob:" (MSE) videos saved from the page.
-import { uid, throttle, hostOf, folderForHost, sanitizeFilename, sanitizeFolder, downloadsRootFrom, joinPath } from '../lib/util.js';
+import { uid, throttle, hostOf, sanitizeFilename, downloadsRootFrom } from '../lib/util.js';
 import { getSettings } from '../lib/settings.js';
+import { NEEDS_LOGIN, ytError } from '../lib/youtube.js';
 import { parseM3U8, isFmp4, pickVariant } from '../lib/hls.js';
 import { addHeaderRule, removeRule, cookiesTxt, fetchText } from './net.js';
 import * as native from './native.js';
@@ -50,7 +51,20 @@ export async function upsertJob(patch) {
   saveJobs();
   broadcast();
   countActiveHelperJobs();
+  notifyTab(next, cur.status);
   return next;
+}
+
+// Jobs started from the button on a YouTube page report their progress to that tab.
+const tabSent = new Map(); // jobId -> time of the last message
+function notifyTab(j, before) {
+  if (j.tabId == null || !j.ytId) return;
+  const now = Date.now();
+  if (j.status === 'running' && before === 'running' && now - (tabSent.get(j.id) || 0) < 400) return;
+  tabSent.set(j.id, now);
+  if (j.status !== 'running') tabSent.delete(j.id);
+  const job = { id: j.id, ytId: j.ytId, key: j.choiceKey, label: j.label, status: j.status, progress: j.progress, stage: j.stage || '', speed: j.speed || '', error: j.error || '' };
+  chrome.tabs.sendMessage(j.tabId, { type: 'yt:job', job }).catch(() => {});
 }
 
 async function failJob(id, err) {
@@ -83,12 +97,9 @@ async function setDl(id, value) {
   saveDl();
 }
 
-/** Builds "<subdir>/<folder>/<name>.<ext>" for chrome.downloads. */
-export async function buildPath(folder, name, ext) {
-  const s = await getSettings();
-  const parts = [s.subdir, folder].filter(Boolean).map(sanitizeFolder);
-  const file = sanitizeFilename(name) + (ext ? `.${ext.replace(/^\./, '')}` : '');
-  return [...parts, file].join('/');
+/** "<name>.<ext>" for chrome.downloads: files go straight into the folder, no subfolders. */
+export function buildPath(name, ext) {
+  return sanitizeFilename(name) + (ext ? `.${String(ext).replace(/^\./, '')}` : '');
 }
 
 // ---------------------------------------------------------------- save location
@@ -105,13 +116,26 @@ export async function startDownload({ url, filename, many = false }) {
 
 const isCanceled = (e) => /cancel/i.test(String(e?.message || e));
 
-/** Folder for files the helper writes itself (yt-dlp, ffmpeg). */
+/**
+ * PMT's own folder (mode 'folder'): the one set in "Vị trí lưu", else the user's Downloads
+ * folder as the helper reports it. '' when neither is known (no helper yet).
+ */
+export async function saveFolder(s) {
+  if (s.saveDir) return s.saveDir;
+  const st = await native.current();
+  return (st?.ok && st.defaultOutDir) || '';
+}
+
+/** Folder for files the helper writes itself (yt-dlp, ffmpeg); '' lets the helper choose. */
 export async function helperOutDir() {
   const s = await getSettings();
-  if (s.saveMode === 'folder' && s.saveDir) return s.saveDir;
+  if (s.saveMode === 'folder') {
+    const dir = await saveFolder(s);
+    if (dir) return dir;
+  }
   if (s.helperOutDir) return s.helperOutDir;
   const { downloadsRoot } = await chrome.storage.local.get('downloadsRoot');
-  return downloadsRoot ? joinPath(downloadsRoot, sanitizeFolder(s.subdir || 'PMT')) : '';
+  return downloadsRoot || '';
 }
 
 /** Remembers the browser's Downloads folder (shown in the settings, used for helper output). */
@@ -123,21 +147,23 @@ async function learnDownloadsRoot(absPath, relPath) {
 }
 
 /**
- * Mode 'folder': the helper moves a finished download into the chosen folder, keeping
- * the site subfolder ("PMT/facebook.com/a.mp4" -> "<folder>/facebook.com/a.mp4").
+ * Mode 'folder': the helper moves a finished download straight into PMT's folder, under
+ * the name PMT asked for ("a.mp4", not the browser's "a (1).mp4"). Without the helper the
+ * file stays in the browser's Downloads folder; a note says so when a folder was set.
  * @returns {Promise<{file: string, moved?: boolean, note?: string}>}
  */
 async function relocate(file, relPath) {
   const s = await getSettings();
-  if (s.saveMode !== 'folder' || !s.saveDir || !file) return { file };
-  const parts = String(relPath || '').split('/');
-  const sub = parts.slice(1, -1).join('/');
+  if (s.saveMode !== 'folder' || !file) return { file };
+  const dir = await saveFolder(s);
+  const where = dir || 'thư mục lưu của PMT';
+  if (!dir || !(await native.current())?.ok) return s.saveDir ? { file, note: `Chưa chuyển được vào ${where} (helper không chạy); file vẫn ở thư mục Downloads của trình duyệt.` } : { file };
   try {
-    const r = await native.request('move', { src: file, dir: s.saveDir, sub, name: parts.pop() }, 120000);
+    const r = await native.request('move', { src: file, dir, name: String(relPath || '').split('/').pop() }, 120000);
     return r.path === file ? { file } : { file: r.path, moved: true };
   } catch (e) {
     const why = /không hỗ trợ/i.test(e.message) ? 'helper cũ, chạy lại helper\\install.cmd' : e.message;
-    return { file, note: `Chưa chuyển được vào ${s.saveDir} (${why}); file vẫn ở thư mục Downloads.` };
+    return { file, note: `Chưa chuyển được vào ${where} (${why}); file vẫn ở thư mục Downloads của trình duyệt.` };
   }
 }
 
@@ -150,9 +176,9 @@ async function relocate(file, relPath) {
 const RETRYABLE = new Set(['SERVER_FORBIDDEN', 'SERVER_UNAUTHORIZED', 'SERVER_FAILED', 'SERVER_BAD_CONTENT', 'NETWORK_FAILED', 'SERVER_NO_RANGE']);
 
 /** One file through chrome.downloads, with the Referer fallback described above. */
-export async function downloadUrl({ url, referer, name, ext, folder, title, kind = 'file' }) {
-  const filename = await buildPath(folder ?? folderForHost(referer || url), name, ext);
-  const job = await upsertJob({ id: uid(), type: 'browser', kind, title: title || filename.split('/').pop(), status: 'running', progress: null, fetches: {} });
+export async function downloadUrl({ url, referer, name, ext, title, kind = 'file' }) {
+  const filename = buildPath(name, ext);
+  const job = await upsertJob({ id: uid(), type: 'browser', kind, title: title || filename, status: 'running', progress: null, fetches: {} });
   try {
     const downloadId = await startDownload({ url, filename });
     await setDl(downloadId, { jobId: job.id, url, filename, referer });
@@ -197,14 +223,13 @@ async function retryViaFetch(jobId, ref) {
 }
 
 /** Many images as one batch job. images: [{url, name, ext}] */
-export async function downloadImages({ images, referer, folder }) {
-  const s = await getSettings();
-  const dir = folder ?? folderForHost(referer || images[0]?.url || '');
+export async function downloadImages({ images, referer }) {
+  const site = hostOf(referer || images[0]?.url || '').replace(/^www\./, '') || 'trang';
   const job = await upsertJob({
     id: uid(),
     type: 'batch',
     kind: 'image',
-    title: `${images.length} ảnh – ${dir}`,
+    title: `${images.length} ảnh – ${site}`,
     status: 'running',
     progress: 0,
     total: images.length,
@@ -220,7 +245,7 @@ export async function downloadImages({ images, referer, folder }) {
     let n = 1;
     while (used.has(`${base}.${img.ext}`.toLowerCase())) base = `${sanitizeFilename(img.name || 'image', 96)} (${++n})`;
     used.add(`${base}.${img.ext}`.toLowerCase());
-    const filename = [s.subdir, dir].map(sanitizeFolder).join('/') + `/${base}.${img.ext || 'jpg'}`;
+    const filename = `${base}.${img.ext || 'jpg'}`;
     try {
       const id = await startDownload({ url: img.url, filename, many: true });
       ids.push(id);
@@ -337,7 +362,7 @@ export async function downloadHlsInBrowser({ playlistUrl, referer, title, kind =
     const fmp4 = isFmp4(pl);
     const audioOnly = kind === 'audio';
     const ext = audioOnly ? (fmp4 ? 'm4a' : /\.aac(\?|$)/i.test(pl.segments[0].url) ? 'aac' : 'ts') : fmp4 ? 'mp4' : 'ts';
-    const filename = await buildPath(folderForHost(referer || playlistUrl), title, ext);
+    const filename = buildPath(title, ext);
     await upsertJob({ id: job.id, ruleId, filename, total: pl.segments.length });
     await callOffscreen('hls-start', {
       jobId: job.id,
@@ -415,8 +440,8 @@ async function onFetchEvent(job, key, msg) {
  * First in the offscreen document (no helper needed); if that is impossible, with
  * ffmpeg through the helper; without the helper, as two separate files.
  */
-export async function muxDash({ videoUrl, audioUrl, referer, name, folder, title }) {
-  const filename = await buildPath(folder ?? folderForHost(referer || videoUrl), name || 'video', 'mp4');
+export async function muxDash({ videoUrl, audioUrl, referer, name, title }) {
+  const filename = buildPath(name || 'video', 'mp4');
   const job = await upsertJob({
     id: uid(),
     type: 'mux-browser',
@@ -430,7 +455,6 @@ export async function muxDash({ videoUrl, audioUrl, referer, name, folder, title
     audioUrl,
     referer: referer || '',
     name: name || 'video',
-    folder: folder ?? null,
   });
   const ruleId = await addHeaderRule({ hosts: [hostOf(videoUrl), hostOf(audioUrl)], referer, ttl: 6 * 3600e3 }).catch(() => null);
   await upsertJob({ id: job.id, ruleId });
@@ -492,8 +516,8 @@ async function onMuxEvent(job, msg) {
     return;
   }
   // No helper: save both tracks as they are.
-  await downloadUrl({ url: job.videoUrl, referer: job.referer, name: `${job.name} (video)`, ext: 'mp4', folder: job.folder ?? undefined, kind: 'video' });
-  await downloadUrl({ url: job.audioUrl, referer: job.referer, name: `${job.name} (audio)`, ext: 'm4a', folder: job.folder ?? undefined, kind: 'audio' });
+  await downloadUrl({ url: job.videoUrl, referer: job.referer, name: `${job.name} (video)`, ext: 'mp4', kind: 'video' });
+  await downloadUrl({ url: job.audioUrl, referer: job.referer, name: `${job.name} (audio)`, ext: 'm4a', kind: 'audio' });
   await upsertJob({
     id: job.id,
     status: 'error',
@@ -521,36 +545,56 @@ function maybeCloseOffscreen() {
  * Sends a URL (page, m3u8, mpd or direct file) to yt-dlp through the helper.
  * @param {{url:string, referer?:string, pageUrl?:string, title?:string, maxHeight?:number, format?:string, kind?:string}} o
  */
+/**
+ * One yt-dlp download through the helper. o.cookies: 'yes' / 'no' overrides the "send
+ * cookies" setting (YouTube works best without them: they are only sent when the video
+ * needs a signed-in session). o.audioFormat 'mp3' / 'm4a': audio only. A YouTube job
+ * (o.ytId) that fails for want of a session is tried once more with the cookies.
+ */
 export async function downloadViaHelper(o) {
   const s = await getSettings();
-  const job = await upsertJob({ id: uid(), type: 'helper', kind: o.kind || 'video', title: o.title || o.url, status: 'running', progress: 0, stage: 'Đang khởi động yt-dlp…' });
+  const yt = o.ytId ? { ytId: o.ytId, tabId: o.tabId ?? null, choiceKey: o.choiceKey || '', label: o.label || '' } : {};
+  const job = await upsertJob({ id: uid(), type: 'helper', kind: o.kind || 'video', title: o.title || o.url, status: 'running', progress: 0, stage: 'Đang khởi động yt-dlp…', ...yt });
+  const withCookies = o.cookies === 'yes' || (o.cookies !== 'no' && s.sendCookies);
   try {
     const st = await native.ping();
     if (!st.ok) throw new Error(st.error || 'Chưa cài helper.');
     if (!st.ytdlp) throw new Error('Helper chưa có yt-dlp (chạy lại install.cmd).');
-    const cookies = s.sendCookies ? await cookiesTxt([o.pageUrl, o.url]) : '';
-    await native.request(
-      'download',
-      {
-        jobId: job.id,
-        url: o.url,
-        referer: o.referer || o.pageUrl || '',
-        userAgent: navigator.userAgent,
-        cookies,
-        maxHeight: o.maxHeight || s.maxHeight,
-        format: o.format || '',
-        preferH264: s.preferH264,
-        outDir: await helperOutDir(),
-        title: o.title || '',
-        // Stream URLs (m3u8/mpd/files) have no real title in yt-dlp: name them after the page.
-        nameFromTitle: !['page', 'audio'].includes(o.kind),
-      },
-      30000,
-    );
+    const req = {
+      jobId: job.id,
+      url: o.url,
+      referer: o.referer || o.pageUrl || '',
+      userAgent: navigator.userAgent,
+      maxHeight: o.maxHeight || s.maxHeight,
+      format: o.format || '',
+      audioFormat: o.audioFormat || '',
+      preferH264: s.preferH264,
+      outDir: await helperOutDir(),
+      title: o.title || '',
+      // Stream URLs (m3u8/mpd/files) have no real title in yt-dlp: name them after the page.
+      nameFromTitle: !['page', 'audio'].includes(o.kind),
+    };
+    await upsertJob({ id: job.id, req, withCookies, cookieUrls: [o.pageUrl, o.url].filter(Boolean) });
+    await native.request('download', { ...req, cookies: withCookies ? await cookiesTxt([o.pageUrl, o.url]) : '' }, 30000);
   } catch (e) {
-    await failJob(job.id, e);
+    await failJob(job.id, o.ytId ? ytError(e.message) : e);
   }
   return job.id;
+}
+
+/** A YouTube download that needs a signed-in session: once more, with the cookies. */
+async function retryWithCookies(job, error) {
+  if (!job.ytId || job.withCookies || !job.req || !NEEDS_LOGIN.test(error || '')) return false;
+  if (!(await getSettings()).sendCookies) return false;
+  const cookies = await cookiesTxt(job.cookieUrls || []);
+  if (!cookies) return false;
+  await upsertJob({ id: job.id, status: 'running', progress: 0, error: '', withCookies: true, stage: 'Thử lại với phiên đăng nhập YouTube…' });
+  try {
+    await native.request('download', { ...job.req, cookies }, 30000);
+  } catch (e) {
+    await failJob(job.id, ytError(e.message));
+  }
+  return true;
 }
 
 /** yt-dlp -J for the quality picker. */
@@ -570,8 +614,10 @@ export async function onHelperEvent(msg) {
   }
   const job = jobs.get(msg.jobId);
   if (!job) return;
+  if (msg.status === 'error' && (await retryWithCookies(job, msg.error))) return;
   const patch = { id: job.id };
   for (const k of ['status', 'progress', 'speed', 'eta', 'file', 'error', 'stage', 'title']) if (msg[k] !== undefined) patch[k] = msg[k];
+  if (job.ytId && patch.error) patch.error = ytError(patch.error);
   await upsertJob(patch);
 }
 
@@ -633,7 +679,7 @@ export async function grabFile({ gid, ext, duration, covered, gaps, note }) {
   const job = jobs.get(gid);
   if (!job || job.type !== 'grab' || job.status !== 'running') throw new Error('Tác vụ đã bị huỷ.');
   const s = await getSettings();
-  const filename = await buildPath(folderForHost(job.pageUrl || ''), job.title, ext === 'm4a' ? 'm4a' : 'mp4');
+  const filename = buildPath(job.title, ext === 'm4a' ? 'm4a' : 'mp4');
   const notes = [];
   if (note) notes.push(String(note));
   const holes = (Array.isArray(gaps) ? gaps : []).filter((g) => Array.isArray(g) && g[1] > g[0]);
@@ -747,10 +793,10 @@ async function checkMseComplete(sid) {
   await upsertJob({ id: sess.jobId, status: 'done', progress: 1, file: first.file, moved: !!first.moved, note: first.note || '', stage: '' });
 }
 
-/** Unmerged MSE tracks follow the save location too ("<folder>/mse/…"). */
+/** Unmerged MSE tracks follow the save location too. */
 async function relocateTracks(files) {
   const out = [];
-  for (const f of files) out.push(await relocate(f, `x/mse/${f.split(/[\\/]/).pop()}`));
+  for (const f of files) out.push(await relocate(f, f.split(/[\\/]/).pop()));
   return out;
 }
 

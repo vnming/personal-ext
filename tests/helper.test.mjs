@@ -42,8 +42,10 @@ test('helper answers ping with versions and output dir', async () => {
   assert.equal(r.type, 'result');
   assert.equal(r.id, 7);
   assert.equal(r.ok, true);
-  assert.equal(r.data.version, '0.2.0');
-  assert.match(r.data.defaultOutDir, /PMT$/);
+  assert.equal(r.data.version, '0.3.0');
+  // The user's Downloads folder itself, no "PMT" subfolder.
+  assert.ok(path.isAbsolute(r.data.defaultOutDir) && fs.existsSync(r.data.defaultOutDir), r.data.defaultOutDir);
+  assert.doesNotMatch(r.data.defaultOutDir, /[\\/]PMT$/i);
   child.stdin.end();
   await new Promise((res) => child.on('close', res));
 });

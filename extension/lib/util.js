@@ -43,21 +43,12 @@ export function sanitizeFilename(name, max = 120) {
   return s || 'file';
 }
 
-/** Folder segment: sanitized, never empty, no dots at the edges. */
-export function sanitizeFolder(name) {
-  return sanitizeFilename(name, 60).replace(/\.+$/, '') || 'files';
-}
-
 export function hostOf(url) {
   try {
     return new URL(url).hostname;
   } catch {
     return '';
   }
-}
-
-export function folderForHost(url) {
-  return sanitizeFolder(hostOf(url).replace(/^www\./, '') || 'other');
 }
 
 export function extFromUrl(url) {
@@ -205,7 +196,8 @@ export function originOf(url) {
 
 /**
  * The browser's Downloads folder, worked out from a finished download: its absolute
- * path and the relative path PMT asked for ("PMT/site/name.mp4"). '' if they do not match.
+ * path and the relative path PMT asked for ("name.mp4", older versions "PMT/site/name.mp4").
+ * '' if they do not match.
  */
 export function downloadsRootFrom(absPath, relPath) {
   const abs = String(absPath || '');
@@ -217,10 +209,4 @@ export function downloadsRootFrom(absPath, relPath) {
   if (!relDir) return absDir;
   if (absDir.toLowerCase().endsWith(`${sep}${relDir}`.toLowerCase())) return absDir.slice(0, absDir.length - relDir.length - 1);
   return '';
-}
-
-/** Joins folder names with the separator the base path already uses. */
-export function joinPath(base, ...parts) {
-  const sep = String(base).includes('\\') ? '\\' : '/';
-  return [String(base).replace(/[\\/]+$/, ''), ...parts.filter(Boolean)].join(sep);
 }

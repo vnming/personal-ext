@@ -13,6 +13,7 @@ import * as native from './native.js';
 import * as jobs from './jobs.js';
 import * as shot from './screenshot.js';
 import * as social from './social.js';
+import * as youtube from './youtube.js';
 
 const MEDIA_KINDS = new Set(['video', 'audio', 'hls', 'dash', 'social']);
 
@@ -271,7 +272,9 @@ const HANDLERS = {
   async 'save:info'() {
     const [s, { downloadsRoot = '' }, known] = await Promise.all([getSettings(), chrome.storage.local.get('downloadsRoot'), native.current()]);
     const helper = known || (await native.ping());
-    return { saveMode: s.saveMode, saveDir: s.saveDir, subdir: s.subdir, downloadsRoot, helper: { ok: !!helper.ok, version: helper.version || '', error: helper.error || '' } };
+    // defaultDir: the user's Downloads folder, where mode 'folder' saves when no folder is set.
+    const defaultDir = (helper.ok && helper.defaultOutDir) || '';
+    return { saveMode: s.saveMode, saveDir: s.saveDir, defaultDir, downloadsRoot, helper: { ok: !!helper.ok, version: helper.version || '', error: helper.error || '' } };
   },
   async 'save:pick'() {
     // The system dialog takes focus and the popup closes: the choice is saved here.
@@ -279,7 +282,7 @@ const HANDLERS = {
     const { downloadsRoot = '' } = await chrome.storage.local.get('downloadsRoot');
     let r;
     try {
-      r = await native.request('pick-folder', { start: s.saveDir || downloadsRoot }, 15 * 60e3);
+      r = await native.request('pick-folder', { start: (await jobs.saveFolder(s)) || downloadsRoot }, 15 * 60e3);
     } catch (e) {
       throw new Error(/không hỗ trợ/i.test(e.message) ? 'Helper cũ: chạy lại helper\\install.cmd rồi thử lại.' : e.message);
     }
@@ -290,7 +293,13 @@ const HANDLERS = {
     return { path: r.path };
   },
   async 'save:setDir'({ dir }) {
-    const r = await native.request('check-dir', { dir: String(dir || '') }, 15000);
+    // Empty: back to the default folder (the user's Downloads folder).
+    if (!String(dir || '').trim()) {
+      await setSettings({ saveMode: 'folder', saveDir: '' });
+      const st = await native.current();
+      return { path: (st?.ok && st.defaultOutDir) || '', reset: true };
+    }
+    const r = await native.request('check-dir', { dir: String(dir) }, 15000);
     await setSettings({ saveMode: 'folder', saveDir: r.path });
     return { path: r.path };
   },
@@ -326,6 +335,18 @@ const HANDLERS = {
   },
   async 'helper:info'(m) {
     return jobs.helperInfo(m);
+  },
+
+  // ---- YouTube: qualities of a video and downloads of one (popup card, button on the page)
+  async 'yt:info'({ url, force }) {
+    return youtube.info(url, { force: !!force });
+  },
+  async 'yt:download'({ url, key, tabId }, sender) {
+    // The popup names the YouTube tab; the button on the page is in that tab.
+    return youtube.download({ url, key, tabId: tabId ?? sender.tab?.id ?? null });
+  },
+  async 'open:options'() {
+    await chrome.runtime.openOptionsPage();
   },
 
   async 'dl:grab'({ tabId, frameId, msId }) {

@@ -7,14 +7,14 @@
 // Commands: ping | info | download | merge | mux | cancel | reveal | pick-folder | check-dir | move
 // Uses yt-dlp (downloads, format selection, HLS/DASH, AES-128 HLS) and ffmpeg (merging).
 
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BIN = path.join(HERE, 'bin');
 const LOG = path.join(HERE, 'host.log');
@@ -107,8 +107,25 @@ async function tools() {
 const childEnv = () => ({ ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' });
 
 // ------------------------------------------------------------------ helpers
+let downloadsCache = '';
+/**
+ * The user's Downloads folder (Windows: the "Downloads" known folder, which may have been
+ * moved to another drive), not the browser's download setting. Files go straight into it.
+ */
 function defaultOutDir() {
-  return path.join(os.homedir(), 'Downloads', 'PMT');
+  if (downloadsCache) return downloadsCache;
+  let dir = '';
+  if (IS_WIN) {
+    try {
+      const out = execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders', '/v', '{374DE290-123F-4565-9164-39C4925E467B}'], { encoding: 'utf8', windowsHide: true, timeout: 3000 });
+      const m = /REG_(?:EXPAND_)?SZ\s+(.+)/.exec(out);
+      if (m) dir = m[1].trim().replace(/%([^%]+)%/g, (all, k) => process.env[k] ?? all);
+    } catch {}
+  }
+  // reg prints in the console code page: a path it garbled does not exist.
+  if (!dir || !path.isAbsolute(dir) || !fs.existsSync(dir)) dir = path.join(os.homedir(), 'Downloads');
+  downloadsCache = dir;
+  return dir;
 }
 
 function resolveOutDir(dir) {
@@ -156,9 +173,16 @@ function assertHttpUrl(url) {
   if (!/^https?:\/\//i.test(String(url || ''))) throw new Error('Chỉ hỗ trợ URL http/https.');
 }
 
+const isYouTube = (url) => /^https?:\/\/([\w-]+\.)*(youtube\.com|youtube-nocookie\.com|youtu\.be)\//i.test(String(url || ''));
+// yt-dlp needs a JavaScript runtime to solve YouTube's challenges (without one, formats go
+// missing). The helper runs in Node.js already: yt-dlp uses this same node (EJS needs 20+).
+const NODE_JS = Number(process.versions.node.split('.')[0]) >= 20 ? process.execPath : '';
+
 function ytdlpCommon(msg, cookieFile, t) {
   const a = ['--no-colors', '--encoding', 'utf-8', '--no-warnings'];
-  if (msg.userAgent) a.push('--user-agent', String(msg.userAgent));
+  if (NODE_JS) a.push('--js-runtimes', `node:${NODE_JS}`);
+  // YouTube's clients bring their own User-Agent; the browser's can make the files refuse.
+  if (msg.userAgent && !isYouTube(msg.url)) a.push('--user-agent', String(msg.userAgent));
   if (msg.referer && /^https?:/i.test(msg.referer)) a.push('--referer', String(msg.referer));
   if (cookieFile) a.push('--cookies', cookieFile);
   if (t.ffmpegPath) a.push('--ffmpeg-location', path.dirname(t.ffmpegPath));
@@ -212,7 +236,9 @@ async function cmdInfo(msg) {
     let info = JSON.parse(out);
     if (info._type === 'playlist' && Array.isArray(info.entries) && info.entries.length) info = info.entries[0];
     return {
+      id: info.id || '',
       title: info.title || '',
+      channel: info.channel || info.uploader || '',
       duration: info.duration || 0,
       extractor: info.extractor_key || info.extractor || '',
       isLive: !!info.is_live,
@@ -227,6 +253,9 @@ async function cmdInfo(msg) {
         acodec: f.acodec || '',
         filesize: f.filesize || f.filesize_approx || 0,
         tbr: f.tbr || 0,
+        abr: f.abr || 0,
+        protocol: f.protocol || '',
+        dynamicRange: f.dynamic_range || '',
         note: f.format_note || '',
       })),
     };
@@ -251,8 +280,11 @@ async function cmdDownload(msg) {
   const jobId = String(msg.jobId);
   const outDir = resolveOutDir(msg.outDir);
   const H = Math.max(144, Math.min(4320, Number(msg.maxHeight) || 1080));
-  const fmt = msg.format || `bv*[height<=${H}]+ba/b[height<=${H}]/bv*+ba/b`;
-  const sort = msg.format ? [] : ['-S', `res:${H}${msg.preferH264 ? ',vcodec:h264,acodec:m4a' : ''}`];
+  // Audio only, converted by ffmpeg: MP3 (best VBR) or M4A (YouTube's AAC as it is).
+  const audio = ['mp3', 'm4a'].includes(msg.audioFormat) ? msg.audioFormat : '';
+  const fmt = audio ? (audio === 'm4a' ? 'ba[ext=m4a]/ba/b' : 'ba/b') : msg.format || `bv*[height<=${H}]+ba/b[height<=${H}]/bv*+ba/b`;
+  const sort = audio || msg.format ? [] : ['-S', `res:${H}${msg.preferH264 ? ',vcodec:h264,acodec:m4a' : ''}`];
+  const extract = audio ? ['-x', '--audio-format', audio, ...(audio === 'mp3' ? ['--audio-quality', '0'] : [])] : [];
   const base = msg.nameFromTitle && msg.title ? sanitize(msg.title).replace(/%/g, '%%') : '%(title).150B';
   const cookieFile = writeCookies(msg.cookies);
   const args = [
@@ -268,6 +300,7 @@ async function cmdDownload(msg) {
     '-f',
     fmt,
     ...sort,
+    ...extract,
     '--merge-output-format',
     'mp4',
     '-o',
@@ -307,7 +340,9 @@ async function cmdDownload(msg) {
       }
     } else if (l.startsWith('PMTF|')) {
       file = l.slice(5).trim();
-    } else if (/^\[Merger\]|^\[VideoConvertor\]|^\[ExtractAudio\]/.test(l)) {
+    } else if (/^\[ExtractAudio\]/.test(l)) {
+      jobEvent(jobId, { status: 'running', stage: `Đang chuyển sang ${(audio || 'âm thanh').toUpperCase()}…`, speed: '', eta: '' });
+    } else if (/^\[Merger\]|^\[VideoConvertor\]/.test(l)) {
       jobEvent(jobId, { status: 'running', stage: 'Đang ghép video + audio…', speed: '', eta: '' });
     } else if (/^ERROR/.test(l)) {
       errText += `${l}\n`;
@@ -391,7 +426,7 @@ async function cmdMerge(msg) {
   const aExt = path.extname(msg.audio).toLowerCase();
   const webm = vExt === '.webm' && (aExt === '.weba' || aExt === '.webm');
   const mp4 = vExt === '.mp4' && aExt === '.m4a';
-  const outDir = msg.outDir ? resolveOutDir(msg.outDir) : path.dirname(path.dirname(msg.video));
+  const outDir = msg.outDir ? resolveOutDir(msg.outDir) : path.dirname(msg.video);
   (async () => {
     jobEvent(jobId, { status: 'running', progress: 0, stage: 'Đang ghép (ffmpeg)…' });
     const r = await ffmpegJoin({

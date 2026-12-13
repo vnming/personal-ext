@@ -1,7 +1,7 @@
 // Hidden extension frame injected by content/bridge.js. Receives the media data of a
 // "blob:" video from the page, builds one MP4 from it (lib/fmp4.js) and saves the file
 // with chrome.downloads. WebM tracks cannot be rebuilt here: they are saved as separate
-// files into <subdir>/mse/ and joined by the helper. Requests must carry the one-time
+// files (into the browser's Downloads folder) and joined by the helper. Requests must carry the one-time
 // token the service worker issued to the bridge.
 import { assembleMp4 } from '../lib/fmp4.js';
 
@@ -54,8 +54,6 @@ async function saveMp4(gid, title, note, tracks) {
 }
 
 async function saveTracks(gid, title, tracks) {
-  const s = (await chrome.storage.local.get('settings')).settings || {};
-  const subdir = String(s.subdir || 'PMT').replace(/[\\/:*?"<>|~%]+/g, ' ').trim() || 'PMT';
   const sid = Math.random().toString(36).slice(2, 10);
   const files = tracks.map((t, i) => {
     const g = t.gens.reduce((a, b) => (b.bytes > a.bytes ? b : a));
@@ -65,7 +63,7 @@ async function saveTracks(gid, title, tracks) {
   await ask({ type: 'mse:register', sid, title, jobId: gid, files: files.map((f) => ({ name: f.name, kind: f.kind })) });
   for (const f of files) {
     const url = URL.createObjectURL(f.blob);
-    const id = await chrome.downloads.download({ url, filename: `${subdir}/mse/${f.name}`, conflictAction: 'uniquify', saveAs: false });
+    const id = await chrome.downloads.download({ url, filename: f.name, conflictAction: 'uniquify', saveAs: false });
     revokeWhenDone(url, id);
   }
 }

@@ -2,7 +2,7 @@
 
 Mở PMT bằng biểu tượng trên thanh công cụ hoặc `Alt+Shift+M`. Popup có bốn tab: **Media**, **Công cụ**, **Tải xuống**, **Cài đặt**. Số trên biểu tượng PMT là số video/luồng tìm được ở tab hiện tại.
 
-Tab **Media** có ba tab con: **Video** (video, audio, luồng HLS/DASH, luồng blob, thẻ yt-dlp), **Ảnh** (lưới ảnh và bộ lọc) và **Chỉ định** (chọn một phần tử trên trang và chỉ tải media của nó, xem [mục 1.4](#14-chỉ-định-phần-tử-trên-trang)). Số bên cạnh mỗi tab con là số mục tìm được. PMT nhớ tab con bạn chọn lần trước. Nút **Quét lại** quét cả video lẫn ảnh.
+Tab **Media** có ba tab con: **Video** (video, audio, luồng HLS/DASH, luồng blob, thẻ YouTube, thẻ yt-dlp), **Ảnh** (lưới ảnh và bộ lọc) và **Chỉ định** (chọn một phần tử trên trang và chỉ tải media của nó, xem [mục 1.5](#15-chỉ-định-phần-tử-trên-trang)). Số bên cạnh mỗi tab con là số mục tìm được. PMT nhớ tab con bạn chọn lần trước. Nút **Quét lại** quét cả video lẫn ảnh.
 
 Nhãn ở góc trên phải cho biết trạng thái helper. **Helper** chấm xanh: đã kết nối yt-dlp + ffmpeg. **Chưa có helper**: chỉ dùng được các tính năng trong trình duyệt. **Đang kiểm tra…**: lần đầu PMT kết nối helper (vài giây). PMT nhớ kết quả lần kiểm tra trước nên popup mở ngay; việc kiểm tra lại chạy nền và nhãn tự đổi nếu kết quả khác. Bấm vào nhãn để kiểm tra lại ngay.
 
@@ -12,7 +12,7 @@ Nhãn ở góc trên phải cho biết trạng thái helper. **Helper** chấm x
 
 - **Phát video trước rồi mới mở PMT.** Nhiều trang chỉ tải luồng khi bấm Play. Nếu danh sách trống, phát vài giây rồi bấm **Quét lại**.
 - PMT tự chọn chất lượng **tốt nhất ≤ 1080p**. Đổi mức trần trong **Cài đặt → Chất lượng video tối đa**.
-- Mặc định file lưu vào `Downloads\PMT\<tên miền>\`, file do helper tải vào `Downloads\PMT\`. Đổi nơi lưu ở tab **Cài đặt → Vị trí lưu mặc định** (xem [mục 6](#6-cài-đặt)). Các đường dẫn `Downloads\PMT\…` trong tài liệu này là của lựa chọn mặc định.
+- Mặc định mọi file lưu thẳng vào thư mục lưu của PMT, không có thư mục con. Thư mục này lúc đầu là thư mục `Downloads` của bạn (`C:\Users\<tên>\Downloads`), sửa được, và không phụ thuộc thư mục tải về đặt trong Chrome/Edge. Đổi ở tab **Cài đặt → Vị trí lưu mặc định** (xem [mục 6](#6-cài-đặt)).
 - Theo dõi tiến độ, huỷ, hoặc mở thư mục chứa file ở tab **Tải xuống**.
 
 ### Các loại mục trong danh sách
@@ -30,8 +30,9 @@ Mỗi mục video có ảnh xem trước bên trái, nhãn loại (MP4, HLS, Blo
 | **MP4 / WEBM / MP3…** | File trực tiếp | Lưu ngay. Nếu server chặn hotlink, PMT tự tải lại kèm Referer của trang |
 | **HLS** | Luồng `.m3u8`. Có ô chọn chất lượng nếu là playlist master | Có helper: yt-dlp tải và ghép thành MP4. Không helper: PMT ghép các đoạn ngay trong trình duyệt thành `.ts` (hoặc `.mp4`); audio tách riêng lưu thành file thứ hai |
 | **DASH** | Luồng `.mpd` (video và audio tách rời) | Cần helper: yt-dlp tải đúng chất lượng đã chọn và ghép thành MP4 |
+| **Thẻ YouTube** (ảnh bìa, tiêu đề, danh sách chất lượng) | Video YouTube của tab đang mở | Tải đúng dòng đã bấm: MP4 theo độ phân giải, MP3 hoặc M4A. Cần helper, xem mục 1.2 |
 | **Thẻ có ảnh nhỏ + nhãn FB / IG / TH / TT / X** | Một video Facebook, Instagram, Threads, TikTok hoặc X | Tải chất lượng đã chọn, xem mục 1.1 |
-| **Blob** | Video phát qua `blob:` (trang giấu link thật) | Tải toàn bộ video thành một file MP4, kể cả khi video đang dừng. Xem mục 1.3 |
+| **Blob** | Video phát qua `blob:` (trang giấu link thật) | Tải toàn bộ video thành một file MP4, kể cả khi video đang dừng. Xem mục 1.4 |
 
 Các cảnh báo trên mục:
 
@@ -50,7 +51,7 @@ Cách dùng:
 
 1. Mở story/reel/bài đăng và để video **phát vài giây** (với story: mở đúng story cần tải).
 2. Mở PMT. Mỗi video là một thẻ có ảnh bìa, nhãn nền tảng, người đăng, thời lượng. Video vừa phát nằm đầu danh sách, có chữ **Đang phát**. Trang lướt (feed, trang cá nhân, danh sách story) có thể hiện nhiều thẻ: chọn đúng thẻ theo ảnh bìa và tên.
-3. Chọn chất lượng trong ô, bấm **Tải**. File lưu vào `Downloads\PMT\<tên miền>\<người đăng> - <chú thích> [1080p].mp4`.
+3. Chọn chất lượng trong ô, bấm **Tải**. File lưu vào thư mục lưu của PMT, tên dạng `<người đăng> - <chú thích> [1080p].mp4`.
 
 Các lựa chọn chất lượng:
 
@@ -72,23 +73,47 @@ Lưu ý:
 - Story/bài đăng riêng tư: chỉ thấy được khi bạn đã đăng nhập và có quyền xem trong chính trình duyệt đó. PMT không vượt quyền xem của tài khoản.
 - Thẻ **Blob** vẫn hiện ở cuối danh sách làm phương án dự phòng.
 
-### 1.2. Tải cả trang bằng yt-dlp (cần helper)
+### 1.2. YouTube (cần helper)
 
-Thẻ **Tải cả trang bằng yt-dlp** hiện khi helper đã kết nối. Đây là cách tốt nhất cho YouTube, Facebook, TikTok, X/Twitter, Vimeo, Dailymotion, Bilibili và hơn 1.800 trang khác.
+YouTube không để lộ link video, và trình phát của YouTube không tải lại phần đã phát. Vì vậy PMT tải YouTube bằng yt-dlp qua helper. Có hai chỗ để tải.
+
+**Nút "Tải xuống" trên trình phát.** Rê chuột vào video: nút hiện ở góc trên bên trái, cùng lúc với thanh điều khiển của YouTube. Bấm nút để mở danh sách:
+
+- **Video**: mọi độ phân giải YouTube có (2160p, 1440p, 1080p60, 720p…), kèm codec và dung lượng ước tính. File là MP4 có cả hình và tiếng.
+- **Chỉ âm thanh**: **MP3** (chuyển đổi, khoảng 245 kbps) hoặc **M4A** (âm thanh gốc của YouTube, không chuyển đổi nên nhanh hơn).
+
+Bấm một dòng là tải. Nút hiện tiến độ, ví dụ `1080p · 42%`, xong thì đổi thành `Đã tải 1080p ✓`. Mở lại danh sách để bấm **Mở thư mục**. Nút có trên trang xem video, Shorts (nút nằm dưới nút tạm dừng và âm lượng) và video YouTube nhúng trong trang khác (nút nằm dưới tiêu đề video). Bấm nút không làm dừng video. Bấm Esc hoặc bấm ra ngoài để đóng danh sách.
+
+**Popup PMT.** Trên trang video YouTube, tab **Media → Video** có thẻ YouTube với cùng danh sách, kèm ảnh bìa, tiêu đề, kênh và độ dài. Bấm **Tải** ở dòng cần tải. Tiến độ hiện trên nút **Tải**, trên nút ở trang và ở tab **Tải xuống**.
+
+Lưu ý:
+
+- Lần đầu mở danh sách, yt-dlp cần khoảng 5–10 giây để đọc video. PMT nhớ danh sách 20 phút, mở lại là hiện ngay.
+- Dung lượng là số ước tính do YouTube báo (MP3 tính theo độ dài video). File thật có thể chênh vài phần trăm.
+- Mức 1440p và 2160p thường là VP9 hoặc AV1 vì YouTube không có H.264 ở các mức này. Chrome và VLC mở được ngay. Trình phát của Windows cần "VP9 Video Extensions" hoặc "AV1 Video Extension" (miễn phí trên Microsoft Store). Từ 1080p trở xuống, PMT chọn H.264 + AAC khi bật **Ưu tiên H.264/AAC**.
+- Cookie: PMT tải YouTube mà **không gửi cookie**. Chỉ khi yt-dlp báo video cần đăng nhập (giới hạn độ tuổi, video riêng tư, video cho hội viên), PMT mới gửi cookie YouTube của trình duyệt, và chỉ khi bật **Gửi cookie cho yt-dlp**.
+- Chưa có helper: danh sách báo cần helper và có nút **Mở Cài đặt PMT**.
+- Không muốn thấy nút trên trình phát: tắt **Cài đặt → Hiện nút "Tải xuống" trên trình phát YouTube**. Thẻ trong popup vẫn dùng được.
+- Trên YouTube, PMT không hiện mục **Blob** và thẻ **Tải cả trang bằng yt-dlp**: thẻ YouTube làm thay cả hai.
+- Video có DRM (phim mua hoặc thuê, một số video nhạc trả phí) không tải được.
+
+### 1.3. Tải cả trang bằng yt-dlp (cần helper)
+
+Thẻ **Tải cả trang bằng yt-dlp** hiện khi helper đã kết nối (trên trang video YouTube, thẻ YouTube ở mục 1.2 thay cho thẻ này). Đây là cách tốt nhất cho Facebook, TikTok, X/Twitter, Vimeo, Dailymotion, Bilibili và hơn 1.800 trang khác.
 
 - **Tải ≤1080p**: tải ngay với chất lượng mặc định.
 - **Xem các chất lượng**: yt-dlp đọc trang (5–30 giây), rồi liệt kê độ phân giải, codec và dung lượng ước tính. Chọn một mức, hoặc **Chỉ audio**, rồi bấm **Tải**.
 - Nội dung cần đăng nhập: giữ bật **Cài đặt → Gửi cookie của trang cho yt-dlp**. PMT ghi cookie của đúng trang đó ra file tạm cho yt-dlp, rồi xoá ngay khi xong.
 - Khi cùng độ phân giải, PMT ưu tiên H.264/AAC để file mở được trên mọi máy (tắt trong Cài đặt nếu muốn VP9/AV1).
 
-### 1.3. Video dạng blob
+### 1.4. Video dạng blob
 
 Dùng khi trang không lộ link video (thẻ **Blob**) và yt-dlp không hỗ trợ trang đó. Thẻ hiện độ phân giải, độ dài và các track, ví dụ `1280×720 · 10:00 · video + audio`.
 
 1. Mở trang và để trình phát nạp video. Không cần bấm phát.
 2. Mở PMT, bấm **Tải** trên thẻ **Blob**.
 3. Thanh tiến trình hiện ngay trên thẻ và trong tab **Tải xuống**: phần trăm, thời lượng đã tải trên tổng thời lượng, dung lượng.
-4. Khi xong, file nằm ở `Downloads\PMT\<tên trang web>\<tiêu đề trang>.mp4`, hoặc theo **Vị trí lưu** bạn chọn (kể cả chế độ "Hỏi nơi lưu").
+4. Khi xong, file `<tiêu đề trang>.mp4` nằm trong thư mục lưu của PMT, hoặc theo **Vị trí lưu** bạn chọn (kể cả chế độ "Hỏi nơi lưu").
 
 Cách hoạt động: PMT xoá bộ đệm của trình phát mà trình phát không biết, đưa vị trí phát về 0:00, rồi dời dần tới cuối phần đã nạp. Video vẫn dừng suốt quá trình. Trình phát vì thế tải lần lượt mọi đoạn với tốc độ mạng. PMT chép từng đoạn, sắp theo thời gian, bỏ đoạn trùng và ghép video với audio thành một file MP4 ngay trong trình duyệt. Không cần helper.
 
@@ -112,7 +137,7 @@ Giới hạn:
 - Nếu popup báo "Có video dạng blob nhưng chưa bắt được luồng": tải lại trang (F5) rồi mở PMT. PMT phải chạy trước trình phát mới thấy luồng.
 - Trình phát chạy MediaSource trong Web Worker thì PMT không thấy luồng. Dùng yt-dlp nếu trang được hỗ trợ.
 
-### 1.4. Chỉ định phần tử trên trang
+### 1.5. Chỉ định phần tử trên trang
 
 Trang có nhiều video hoặc ảnh thì danh sách dài. Tab con **Chỉ định** chỉ hiện cách tải media của đúng phần tử bạn chọn trên trang. Cách chọn giống công cụ **Chọn phần tử** của DevTools (`Ctrl+Shift+C`).
 
@@ -140,7 +165,7 @@ Phần tử không chứa media thì popup báo và gợi ý bấm ↑ hoặc m�
 | Media đã chọn | Tab hiện |
 |---|---|
 | Video hoặc audio có file trực tiếp | Mục của file đó, cùng các `<source>` khác của thẻ (thường là các chất lượng khác) |
-| Video `blob:` | Mục **Blob** của chính video đó (tải toàn bộ, xem mục 1.3) và các luồng HLS/DASH mà khung chứa video đã tải. Nếu khung có nhiều trình phát, PMT báo luồng có thể thuộc video khác |
+| Video `blob:` | Mục **Blob** của chính video đó (tải toàn bộ, xem mục 1.4) và các luồng HLS/DASH mà khung chứa video đã tải. Nếu khung có nhiều trình phát, PMT báo luồng có thể thuộc video khác |
 | Video mạng xã hội | Thẻ video Facebook / Instagram / TikTok / X tương ứng. PMT nhận ra video qua mã trong link của bài đăng, cùng file, cùng độ dài, hoặc video vừa phát. Không chắc chắn thì PMT không đoán |
 | Video có link bài đăng hoặc trang xem (cần helper) | Thẻ **Tải bằng yt-dlp từ liên kết của video**: tải đúng bài đó thay vì cả trang. Hữu ích trên bảng tin |
 | Ảnh | Ảnh đang hiển thị, bản lớn nhất trong `srcset`, bản gốc khai báo trong thuộc tính `data-*`, ảnh gốc từ link bao quanh; hoặc ảnh nền CSS, ảnh trong SVG. Kích thước ghi là của chính file ảnh. Ảnh nằm trong link tới một video (và có helper) thì có thêm thẻ yt-dlp |
@@ -157,7 +182,7 @@ Tab con **Ảnh** trong tab Media liệt kê ảnh trong trang (kể cả trong 
 - **Lọc định dạng**: JPG, PNG, WEBP, GIF, SVG, AVIF.
 - Bấm vào ảnh để chọn, **Chọn tất cả** để chọn mọi ảnh đang hiện, rồi **Tải (n)**.
 - Rê chuột lên ảnh rồi bấm biểu tượng tải để lưu riêng ảnh đó.
-- Muốn tải đúng một ảnh đang thấy trên trang mà không tìm trong lưới: dùng tab con **Chỉ định** ([mục 1.4](#14-chỉ-định-phần-tử-trên-trang)).
+- Muốn tải đúng một ảnh đang thấy trên trang mà không tìm trong lưới: dùng tab con **Chỉ định** ([mục 1.5](#15-chỉ-định-phần-tử-trên-trang)).
 - Nhãn **HD**: PMT nhận ra đây là bản thu nhỏ và sẽ thử tải bản gốc lớn hơn (Twitter/X `name=orig`, Pinterest `originals`, WordPress `-300x200`, Google `=s0`, Shopify `_300x`). PMT chỉ dùng bản gốc nếu nó tải được và thật sự lớn hơn. Tắt trong **Cài đặt → Thử tải bản gốc lớn hơn**.
 - Ảnh chặn hotlink vẫn tải được nhờ Referer của trang.
 
@@ -206,27 +231,30 @@ Bấm biểu tượng bánh răng (hoặc tab **Cài đặt**) trong popup. Tab 
 
 ### 6.1. Vị trí lưu mặc định
 
-Chọn một trong ba cách:
+Chọn một trong ba cách. Cả ba đều lưu thẳng vào thư mục, không tạo thư mục con (không còn `PMT\<tên trang web>\`).
 
-**1. Thư mục Downloads của Chrome/Edge** (mặc định)
-- File vào `<thư mục Downloads>\<thư mục con>\<tên trang web>\`. Thư mục con mặc định là `PMT`; sửa trong ô **Thư mục con**.
+**1. Thư mục lưu của PMT** (mặc định, cần helper)
+- Ô **Thư mục lưu** hiện thư mục đang dùng. Lúc đầu là thư mục `Downloads` của bạn (thư mục Downloads của Windows, kể cả khi bạn đã dời nó sang ổ khác). Dòng "Đang dùng thư mục mặc định" cho biết bạn chưa đặt thư mục riêng.
+- Thư mục này tách khỏi thư mục tải về đặt trong Chrome/Edge: đổi một bên không ảnh hưởng bên kia.
+- Đổi thư mục: bấm **Chọn thư mục…**, hoặc dán đường dẫn đầy đủ (ví dụ `D:\Video`, ổ USB, thư mục mạng, OneDrive) vào ô rồi bấm **Dùng đường dẫn này** (hoặc Enter). PMT tạo thư mục nếu chưa có và thử ghi một file để chắc chắn ghi được.
+- **Chọn thư mục…** mở hộp thoại chọn thư mục của Windows. Popup tự đóng khi hộp thoại hiện (giới hạn của trình duyệt), lựa chọn vẫn được lưu; trang đang mở hiện thông báo "PMT: file sẽ lưu vào …".
+- Bấm **Về mặc định** (hoặc xoá trống ô rồi bấm **Dùng thư mục mặc định**) để quay lại thư mục `Downloads` của bạn.
+- Cách hoạt động: trình duyệt chỉ cho extension ghi vào thư mục tải về của trình duyệt. Vì vậy file tải về đó trước, xong thì helper chuyển sang thư mục lưu của PMT, giữ tên PMT đặt (bỏ hậu tố " (1)" do trình duyệt thêm). Hai thư mục trùng nhau thì file nằm yên. File do helper tải (yt-dlp, ghép ffmpeg) ghi thẳng vào thư mục lưu.
+- Danh sách tải của trình duyệt (`Ctrl+J`) ghi "Đã xoá" hoặc "Đã di chuyển" cho file đã chuyển. Đây là bình thường. Dùng tab **Tải xuống** của PMT, nút thư mục mở đúng chỗ mới.
+- Chưa có helper: file nằm trong thư mục tải về của trình duyệt. Đã đặt thư mục riêng mà helper không chạy hoặc thư mục không ghi được (ổ USB đã rút…): file cũng nằm lại đó và mục tải hiện lý do.
+- Ô và nút **Chọn thư mục…** bị mờ: chưa cài helper, hoặc helper cũ. Chạy lại `helper\install.cmd`.
+
+**2. Thư mục Downloads của Chrome/Edge**
+- File vào thẳng thư mục tải về đặt trong trình duyệt. Không cần helper.
 - Dòng **Đang lưu vào** hiện đường dẫn đầy đủ. PMT biết đường dẫn này sau lần tải đầu tiên.
-- Muốn đổi chính thư mục Downloads (ví dụ sang ổ D:), bấm **Đổi thư mục Downloads của Chrome…**. Trang `chrome://settings/downloads` (Edge: `edge://settings/downloads`) mở ra; đổi mục **Vị trí**. Cách này không cần helper, nhưng áp dụng cho mọi file tải bằng trình duyệt, không chỉ PMT.
+- Muốn đổi thư mục này (ví dụ sang ổ D:), bấm **Đổi thư mục Downloads của Chrome…**. Trang `chrome://settings/downloads` (Edge: `edge://settings/downloads`) mở ra; đổi mục **Vị trí**. Thay đổi này áp dụng cho mọi file tải bằng trình duyệt, không chỉ PMT.
 
-**2. Hỏi nơi lưu mỗi lần tải**
+**3. Hỏi nơi lưu mỗi lần tải**
 - Trình duyệt mở hộp thoại **Lưu thành** cho từng file: video, ảnh lẻ, ảnh chụp màn hình.
-- Không hỏi với: tải nhiều ảnh một lúc (tránh mở hàng chục hộp thoại), track riêng của video blob (WebM hoặc chế độ dự phòng), file do helper tải (yt-dlp/ffmpeg). Các file này vào thư mục Downloads như cách 1.
+- Không hỏi với: tải nhiều ảnh một lúc (tránh mở hàng chục hộp thoại), track riêng của video blob (WebM hoặc chế độ dự phòng), file do helper tải (yt-dlp/ffmpeg). Các file này vào thư mục tải về của trình duyệt như cách 2.
 - Bấm **Huỷ** trong hộp thoại thì mục tải chuyển sang **Đã huỷ**.
 
-**3. Thư mục riêng trên máy** (cần helper 0.2.0 trở lên)
-- Lưu vào ổ hoặc thư mục bất kỳ: `D:\Video`, ổ USB, thư mục mạng, OneDrive…
-- Bấm **Chọn thư mục…**. Hộp thoại chọn thư mục của Windows mở ra. Popup sẽ tự đóng khi hộp thoại hiện (giới hạn của trình duyệt), lựa chọn vẫn được lưu; trang đang mở hiện thông báo "PMT: file sẽ lưu vào …". Mở lại PMT, tab Cài đặt hiện thư mục đã chọn.
-- Cũng có thể dán đường dẫn đầy đủ vào ô rồi bấm **Dùng đường dẫn này** (hoặc Enter). PMT tạo thư mục nếu chưa có và thử ghi một file để chắc chắn ghi được.
-- File vào `<thư mục đã chọn>\<tên trang web>\`. Ảnh chụp màn hình vào `<thư mục>\screenshots\`, track riêng của video blob chưa ghép vào `<thư mục>\mse\`.
-- Cách hoạt động: trình duyệt chỉ cho extension ghi vào thư mục Downloads. Vì vậy file tải về Downloads trước, xong thì helper chuyển sang thư mục đã chọn. File do helper tải (yt-dlp, ghép ffmpeg) thì ghi thẳng vào thư mục đã chọn.
-- Danh sách tải của trình duyệt (`Ctrl+J`) sẽ ghi "Đã xoá" hoặc "Đã di chuyển" cho các file đã chuyển. Đây là bình thường. Dùng tab **Tải xuống** của PMT, nút thư mục mở đúng chỗ mới.
-- Nếu helper không chạy hoặc thư mục không ghi được (ổ USB đã rút…), file nằm lại trong `Downloads\PMT\…` và mục tải hiện lý do.
-- Nếu nút **Chọn thư mục…** bị mờ: chưa cài helper, hoặc helper cũ. Chạy lại `helper\install.cmd`.
+Cài đặt từ bản cũ: nếu bạn đang dùng mặc định cũ (`Downloads\PMT\<tên trang web>\`), PMT tự chuyển sang cách 1. Thư mục riêng hoặc "Hỏi nơi lưu" đã chọn thì giữ nguyên, chỉ bỏ thư mục con.
 
 ### 6.2. Các mục khác (trang cài đặt đầy đủ)
 
@@ -235,7 +263,8 @@ Chọn một trong ba cách:
 | Chất lượng video tối đa | 1080p | 480p–2160p |
 | Dùng helper cho HLS/DASH | Bật | Tắt để luôn ghép HLS trong trình duyệt |
 | Ưu tiên H.264/AAC | Bật | |
-| Gửi cookie cho yt-dlp | Bật | Chỉ cookie của trang đang tải, file tạm xoá ngay |
+| Gửi cookie cho yt-dlp | Bật | Chỉ cookie của trang đang tải, file tạm xoá ngay. Với YouTube: chỉ gửi khi video cần đăng nhập |
+| Nút "Tải xuống" trên trình phát YouTube | Bật | Tắt thì chỉ tải YouTube từ popup |
 | Video blob: tự ghép / xoá track riêng | Bật / Bật | Chỉ dùng khi video blob phải lưu thành track riêng (WebM, chế độ dự phòng) |
 | Kích thước ảnh tối thiểu | 120 px | |
 | Thử tải bản gốc lớn hơn | Bật | |
@@ -258,7 +287,10 @@ Video chỉ được nhận qua request tới CDN (trang chưa gửi JSON mô t�
 File dùng codec AV1/VP9. Mở bằng Chrome/VLC, cài "AV1 Video Extension", hoặc tải lại với lựa chọn có **H264**.
 
 **YouTube chỉ hiện thông báo "cần helper".**
-YouTube dùng giao thức stream riêng, nên không bắt được từ lưu lượng mạng. Cài helper rồi dùng **Tải cả trang bằng yt-dlp**.
+YouTube không để lộ link video, nên PMT tải YouTube bằng yt-dlp. Cài helper (`helper\install.cmd`), rồi dùng nút **Tải xuống** trên trình phát hoặc thẻ YouTube trong popup (mục 1.2).
+
+**YouTube báo "không phải bot" hoặc lỗi HTTP 403.**
+Mở youtube.com trong trình duyệt (đăng nhập nếu được) rồi bấm **Thử lại**. Nếu vẫn lỗi, cập nhật yt-dlp: `helper\bin\yt-dlp.exe -U`.
 
 **File `.ts` không mở được.**
 Mở bằng VLC hoặc MPC-HC. Hoặc cài helper: luồng HLS sẽ ra MP4.

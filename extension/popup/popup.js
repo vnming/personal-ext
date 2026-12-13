@@ -6,6 +6,7 @@ import { getSettings, setSettings } from '../lib/settings.js';
 import { mountSaveLocation } from '../lib/save-ui.js';
 import { videoFrame, hlsFrame } from './thumbs.js';
 import { matchSocial, pickLink, streamsFor, elLabel } from '../lib/pick.js';
+import { ytVideoId, ytThumb } from '../lib/youtube.js';
 
 const svg = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const ICONS = {
@@ -57,6 +58,7 @@ const S = {
   imgDims: new Map(),
   selected: new Set(),
   pickSel: { key: '', urls: new Set() }, // images selected in the "Chỉ định" grid
+  ytv: { id: '', info: null, loading: false, error: '', needHelper: false }, // YouTube video of the tab
   choice: new Map(), // item id -> selected quality index/value
   refererReady: Promise.resolve(),
   lastImageKey: '',
@@ -162,7 +164,7 @@ function renderNotices() {
   if (S.data.drm) {
     box.append(notice(`Trang này dùng DRM (${S.data.drm}). Nội dung được bảo vệ không tải được; PMT chỉ tải nội dung không mã hoá.`, 'warn'));
   }
-  if (S.data.yt && !helperOk() && !S.helper.pending) {
+  if (S.data.yt && !helperOk() && !S.helper.pending && !ytVideoId(S.tab?.url || '')) {
     box.append(notice('Trang YouTube dùng giao thức stream riêng. Cài helper (yt-dlp) để tải đến 1080p – xem Cài đặt.', 'warn'));
   }
   const hasMse = (S.data.mse || []).some((s) => s.tracks?.length);
@@ -638,7 +640,10 @@ function renderVideos() {
   const list = $('#videoList');
   const items = videoEntries();
   const soc = socialEntries();
-  const mse = (S.data.mse || []).filter((s) => s.tracks?.length);
+  const onYt = !!ytVideoId(S.tab?.url || '');
+  renderYtVideo();
+  // YouTube's player cannot be made to load the whole video again: its stream is not offered.
+  const mse = onYt ? [] : (S.data.mse || []).filter((s) => s.tracks?.length);
   // "Playing": the most recently played video, if it played in the last 90 seconds.
   const playingId = soc[0]?.active && Date.now() - soc[0].active < 90e3 ? soc[0].id : null;
   // On social sites the recorded stream is only a fallback: list it after the videos.
@@ -650,7 +655,7 @@ function renderVideos() {
     ...(mseFirst ? [] : mse.map(renderMseItem)),
   );
   if (soc.length > 60) list.append(h('p', { class: 'empty' }, `Hiển thị 60/${soc.length} video mạng xã hội gần nhất.`));
-  const n = items.length + mse.length + soc.length;
+  const n = items.length + mse.length + soc.length + (onYt ? 1 : 0);
   $('#videoCount').textContent = n || '';
   $('#mediaCount').textContent = n || '';
   if (!n) {
@@ -1002,9 +1007,80 @@ function renderPick() {
   body.replaceChildren(...out.filter(Boolean));
 }
 
+// ================================================================ YouTube video card
+/** Asks the worker for the qualities of the tab's YouTube video (cached there). */
+async function loadYtVideo(force = false) {
+  const id = ytVideoId(S.tab?.url || '');
+  if (!id || (S.ytv.loading && !force)) return;
+  S.ytv = { ...S.ytv, id, loading: true, error: '', needHelper: false };
+  renderYtVideo();
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'yt:info', url: S.tab.url, force });
+    if (r?.needHelper) S.ytv = { ...S.ytv, needHelper: true, error: r.error };
+    else if (r?.error) S.ytv.error = r.error;
+    else S.ytv.info = r;
+  } catch (e) {
+    S.ytv.error = e.message;
+  }
+  S.ytv.loading = false;
+  renderYtVideo();
+}
+
+const ytSize = (n) => (n > 0 ? `~${formatBytes(n)}` : '');
+
+function renderYtVideo() {
+  const box = $('#ytvCard');
+  const id = ytVideoId(S.tab?.url || '');
+  box.hidden = !id;
+  if (!id) return box.replaceChildren();
+  const v = S.ytv.id === id ? S.ytv.info : null;
+  const title = v?.title || (S.tab.title || '').replace(/ - YouTube$/, '') || 'Video YouTube';
+  const sub = v ? [v.channel, v.duration ? formatDuration(v.duration) : '', v.isLive ? 'đang phát trực tiếp' : ''].filter(Boolean).join(' · ') : 'YouTube';
+  const head = h(
+    'div',
+    { class: 'ytv-head' },
+    h('div', { class: 'thumb-wrap wide' }, thumbImg(ytThumb(id))),
+    h('div', { class: 'meta' }, h('div', { class: 'title', title }, title), h('div', { class: 'sub' }, sub)),
+  );
+  const out = [head];
+  if (S.ytv.needHelper) {
+    out.push(notice(S.ytv.error, 'warn'), h('button', { class: 'btn', type: 'button', onclick: () => chrome.runtime.openOptionsPage() }, 'Mở Cài đặt'));
+  } else if (S.ytv.error && !v) {
+    out.push(notice(S.ytv.error, 'err'), h('button', { class: 'btn', type: 'button', onclick: () => loadYtVideo(true) }, 'Thử lại'));
+  } else if (!v) {
+    out.push(h('div', { class: 'ytv-wait' }, h('span', { class: 'spin' }), 'Đang lấy danh sách chất lượng… (vài giây)'));
+  } else {
+    const jobsOf = (key) => (S.data.jobs || []).find((j) => j.ytId === id && j.choiceKey === key && j.status === 'running');
+    const row = (c) => {
+      const j = jobsOf(c.key);
+      const btn = h('button', { class: 'btn primary', type: 'button', disabled: !!j }, j ? `${Math.round((j.progress || 0) * 100)}%` : 'Tải');
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          await send({ type: 'yt:download', url: S.tab.url, key: c.key, tabId: S.tab.id });
+          S.data.jobs = await send({ type: 'jobs:list' });
+          renderJobs();
+          renderYtVideo();
+          toast(`Đang tải ${c.label}. Xem tiến độ ở tab Tải xuống.`);
+        } catch (e) {
+          toast(e.message, 'err');
+          btn.disabled = false;
+        }
+      });
+      return h('div', { class: 'ytv-row' }, h('b', null, c.label), h('span', { class: 'sub' }, c.detail), h('span', { class: 'sub ytv-size' }, ytSize(c.size)), btn);
+    };
+    const vids = v.choices.filter((c) => c.kind === 'video');
+    const auds = v.choices.filter((c) => c.kind === 'audio');
+    if (vids.length) out.push(h('div', { class: 'ytv-sec' }, 'Video'), ...vids.map(row));
+    if (auds.length) out.push(h('div', { class: 'ytv-sec' }, 'Chỉ âm thanh'), ...auds.map(row));
+    if (!vids.length && !auds.length) out.push(notice('yt-dlp không thấy định dạng nào tải được cho video này.', 'warn'));
+  }
+  box.replaceChildren(h('div', { class: 'card ytv' }, ...out));
+}
+
 // ================================================================ yt-dlp card
 function renderYt() {
-  const show = helperOk() && /^https?:/.test(S.tab.url || '');
+  const show = helperOk() && /^https?:/.test(S.tab.url || '') && !ytVideoId(S.tab.url || '');
   $('#ytCard').hidden = !show;
   if (show) $('#ytQuick').textContent = `Tải ≤${S.settings.maxHeight || 1080}p`;
 }
@@ -1422,6 +1498,7 @@ async function init() {
   renderJobs();
   renderColors();
   bindTools();
+  loadYtVideo();
 
   $('#helperChip').addEventListener('click', async () => {
     S.helper = await send({ type: 'helper:recheck' }).catch(() => ({ ok: false }));
@@ -1477,6 +1554,7 @@ async function init() {
         .then((jobs) => {
           S.data.jobs = jobs;
           renderJobs();
+          if (S.ytv.info) renderYtVideo();
         })
         .catch(() => {});
     } else if (msg?.type === 'helper-updated' && msg.helper) {

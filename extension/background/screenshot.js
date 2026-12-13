@@ -20,7 +20,7 @@ function baseName(tab) {
 }
 
 async function saveUrl(url, name, title) {
-  const filename = await buildPath('screenshots', name, 'png');
+  const filename = buildPath(name, 'png');
   await saveGenerated({ url, filename, kind: 'screenshot', title });
 }
 
